@@ -4,8 +4,10 @@ from PySide6.QtCore import QFile, Qt
 from PySide6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QFormLayout, QLineEdit,
     QPushButton, QLabel, QFileDialog, QInputDialog, QMessageBox,
-    QAbstractItemView, QHeaderView, QCheckBox,
+    QAbstractItemView, QHeaderView, QCheckBox, QMenu,
 )
+from .appearance import Button as QPushButton, DesignDialog as QDialog, mark_invalid
+
 from .domain import ImportProblem
 from .shell import label, button
 
@@ -38,10 +40,12 @@ class CreateVaultDialog(QDialog):
         form.addRow('再次输入', self.repeated)
         layout.addLayout(form)
         self.error = label('', 'error')
+        self.error.setWordWrap(True)
         layout.addWidget(self.error)
         actions = QHBoxLayout()
         actions.addWidget(button('取消', 'arrow', self.reject))
         self.create = button('创建保险库', 'plus', self.validate, 'primary')
+        self.create.setDefault(True)
         actions.addWidget(self.create)
         layout.addLayout(actions)
 
@@ -54,14 +58,24 @@ class CreateVaultDialog(QDialog):
             self.path.setToolTip(self.path.text())
 
     def validate(self):
+        for field in (self.name, self.password, self.repeated):
+            mark_invalid(field, False)
+        invalid = None
         if not self.name.text().strip():
             self.error.setText('请输入保险库名称')
+            invalid = self.name
         elif len(self.password.text()) < 12:
             self.error.setText('主密码至少需要 12 个字符')
+            invalid = self.password
         elif self.password.text() != self.repeated.text():
             self.error.setText('两次主密码不一致')
+            invalid = self.repeated
         else:
+            self.error.clear()
             self.accept()
+        if invalid is not None:
+            mark_invalid(invalid, True)
+            invalid.setFocus()
 
 
 class DeleteVaultDialog(QDialog):
@@ -85,7 +99,7 @@ class DeleteVaultDialog(QDialog):
         layout.addWidget(self.directory_label)
         actions = QHBoxLayout()
         actions.addWidget(button('取消', 'arrow', self.reject))
-        confirm = button('删除文件', 'trash', self.accept, 'primary')
+        confirm = button('删除文件', 'trash', self.accept, 'danger')
         self.with_backups.toggled.connect(lambda checked: confirm.setText('核对备份并继续' if checked else '删除文件'))
         actions.addWidget(confirm)
         layout.addLayout(actions)
@@ -120,6 +134,7 @@ class VaultManagerDialog(QDialog):
         self.search = QLineEdit()
         self.search.setPlaceholderText('搜索保险库名称或位置')
         self.search.setClearButtonEnabled(True)
+        self.search.setAccessibleName('搜索保险库名称或位置')
         header.addWidget(self.search, 1)
         header.addWidget(button('添加已有', 'folder', self.add_existing))
         header.addWidget(button('创建保险库', 'plus', self.create_vault, 'primary'))
@@ -133,6 +148,7 @@ class VaultManagerDialog(QDialog):
         self.rows.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Interactive)
         self.rows.setColumnWidth(0, 180)
         self.rows.setColumnWidth(2, 120)
+        self.rows.setAccessibleName("保险库列表")
         self.rows.cellDoubleClicked.connect(lambda *_: self.open_selected())
         layout.addWidget(self.rows, 1)
         self.notice = label('', 'notice')
@@ -143,8 +159,17 @@ class VaultManagerDialog(QDialog):
         self.rename_button = button('重命名', 'edit', self.rename)
         self.delete_button = button('删除文件', 'trash', self.delete)
         self.forget_button = button('从列表移除', 'more', self.forget)
-        for widget in (self.open_button, self.rename_button, self.delete_button, self.forget_button):
-            actions.addWidget(widget)
+        actions.addWidget(self.open_button)
+        self.more_menu = QMenu(self)
+        self.more_actions = []
+        for widget, callback in ((self.rename_button, self.rename), (self.delete_button, self.delete), (self.forget_button, self.forget)):
+            widget.setParent(self)
+            widget.hide()
+            action = self.more_menu.addAction(widget.text())
+            action.triggered.connect(callback)
+            self.more_actions.append((widget, action))
+        more = button('更多操作', 'more', lambda: self.more_menu.exec(more.mapToGlobal(more.rect().bottomLeft())))
+        actions.addWidget(more)
         actions.addStretch()
         actions.addWidget(button('刷新', 'folder', self.refresh))
         layout.addLayout(actions)
@@ -163,6 +188,8 @@ class VaultManagerDialog(QDialog):
         self.delete_button.setEnabled(exists)
         self.rename_button.setEnabled(bool(path))
         self.forget_button.setEnabled(bool(path))
+        for widget, action in self.more_actions:
+            action.setEnabled(widget.isEnabled())
 
     def refresh(self, *args):
         from .ui import fill

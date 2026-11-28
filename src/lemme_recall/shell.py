@@ -1,12 +1,14 @@
 """简洁的原生三栏界面，低频操作集中到设置。"""
-from PySide6.QtCore import Qt, QRectF
-from PySide6.QtGui import QColor, QFont, QPainter
+from PySide6.QtCore import Qt, QRectF, QVariantAnimation, QEasingCurve
+from PySide6.QtGui import QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import (
     QWidget, QFrame, QLabel, QPushButton, QVBoxLayout, QHBoxLayout,
     QLineEdit, QComboBox, QListWidget, QListWidgetItem,
-    QSplitter, QDialog, QScrollArea, QAbstractItemView, QStyledItemDelegate, QStyle, QLayout,
+    QCheckBox, QSplitter, QDialog, QScrollArea, QAbstractItemView, QStyledItemDelegate, QStyle, QLayout,
 )
-from .appearance import STYLE, icon
+from .appearance import Button as QPushButton, DesignDialog as QDialog
+
+from .appearance import STYLE, icon, COLORS, RADIUS, card_shadow, NoticeLabel, set_reduced_motion, motion_enabled
 
 
 def label(text, role=None):
@@ -19,29 +21,66 @@ def label(text, role=None):
 
 def button(text, glyph, callback, role=None):
     widget = QPushButton(text)
-    widget.setIcon(icon(glyph, "#ffffff" if role == "primary" else "#71809a"))
+    widget.setIcon(icon(glyph, COLORS["surface"] if role == "primary" else COLORS["danger"] if role == "danger" else COLORS["secondary"]))
     if role:
         widget.setObjectName(role)
+    widget.setAccessibleName(text.strip() or {"eye": "显示密码", "copy": "复制", "more": "更多操作"}.get(glyph, glyph))
+    if role == "icon":
+        widget.setFixedSize(36, 36)
     widget.clicked.connect(callback)
     return widget
 
 
 class AccountDelegate(QStyledItemDelegate):
     """同一列表项内区分名称和用户名，保留原生键盘与无障碍数据。"""
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.view = parent
+        self.progress = 1.0
+        self.animation = QVariantAnimation(self)
+        self.animation.setDuration(150)
+        self.animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self.animation.valueChanged.connect(self.advance)
+        parent.itemSelectionChanged.connect(self.selection_changed)
+
+    def advance(self, value):
+        self.progress = value
+        self.view.viewport().update()
+
+    def selection_changed(self):
+        self.animation.stop()
+        if motion_enabled() and self.view.isVisible():
+            self.animation.setStartValue(0.0)
+            self.animation.setEndValue(1.0)
+            self.animation.start()
+        else:
+            self.advance(1.0)
+
     def paint(self, painter, option, index):
         painter.save()
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        rect = option.rect.adjusted(1, 3, -1, -3)
+        rect = option.rect.adjusted(6, 4, -6, -4)
         selected = bool(option.state & QStyle.StateFlag.State_Selected)
         hovered = bool(option.state & QStyle.StateFlag.State_MouseOver)
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor("#edf3ff" if selected else "#f7f9fd" if hovered else "#ffffff"))
-        painter.drawRoundedRect(QRectF(rect), 10, 10)
+        background = QColor(COLORS["selection"] if selected else COLORS["hover"] if hovered else COLORS["surface"])
+        if selected and motion_enabled():
+            background.setAlphaF(self.progress)
+        painter.setBrush(background)
+        painter.drawRoundedRect(QRectF(rect), RADIUS["row"], RADIUS["row"])
+        if selected:
+            painter.setBrush(QColor(COLORS["accent"]))
+            painter.drawRoundedRect(QRectF(rect.left() + 2, rect.top() + 10, 3, rect.height() - 20), 1.5, 1.5)
+        if option.state & QStyle.StateFlag.State_HasFocus:
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.setPen(QPen(QColor(COLORS["accent"]), 1.5))
+            painter.drawRoundedRect(QRectF(rect).adjusted(1, 1, -1, -1), RADIUS["row"], RADIUS["row"])
+            painter.setPen(Qt.PenStyle.NoPen)
         title, _, subtitle = str(index.data()).partition("\n")
-        avatar = QRectF(rect.left() + 10, rect.top() + 15, 36, 36)
-        painter.setBrush(QColor("#dce8fd" if selected else "#edf1f8"))
-        painter.drawRoundedRect(avatar, 10, 10)
-        painter.setPen(QColor("#5677af"))
+        avatar = QRectF(rect.left() + 10, rect.top() + (rect.height() - 36) / 2, 36, 36)
+        painter.setBrush(QColor(COLORS["pressed"] if selected else COLORS["canvas"]))
+        painter.drawRoundedRect(avatar, RADIUS["row"], RADIUS["row"])
+        painter.setPen(QColor(COLORS["accent"]))
         font = QFont(option.font)
         font.setPixelSize(16)
         font.setBold(True)
@@ -50,13 +89,13 @@ class AccountDelegate(QStyledItemDelegate):
         text_rect = rect.adjusted(57, 10, -10, -10)
         font.setPixelSize(13)
         painter.setFont(font)
-        painter.setPen(QColor("#315ea9" if selected else "#33435e"))
+        painter.setPen(QColor(COLORS["accent"] if selected else COLORS["text"]))
         painter.drawText(text_rect, Qt.AlignmentFlag.AlignTop,
                          painter.fontMetrics().elidedText(title, Qt.TextElideMode.ElideRight, text_rect.width()))
-        font.setPixelSize(11)
+        font.setPixelSize(12)
         font.setBold(False)
         painter.setFont(font)
-        painter.setPen(QColor("#8490a4"))
+        painter.setPen(QColor(COLORS["secondary"]))
         painter.drawText(text_rect, Qt.AlignmentFlag.AlignBottom,
                          painter.fontMetrics().elidedText(subtitle, Qt.TextElideMode.ElideRight, text_rect.width()))
         painter.restore()
@@ -66,7 +105,8 @@ def build_shell(w):
     from .ui import table
     w.setWindowTitle("LemmeRecall · 个人密码库")
     w.resize(1200, 780)
-    w.setMinimumSize(980, 650)
+    available = w.screen().availableGeometry()
+    w.setMinimumSize(min(980, max(878, available.width() - 32)), min(650, max(501, available.height() - 80)))
     w.setStyleSheet(STYLE)
     root = QWidget()
     w.setCentralWidget(root)
@@ -77,8 +117,8 @@ def build_shell(w):
     sidebar.setObjectName("sidebar")
     sidebar.setFixedWidth(196)
     side = QVBoxLayout(sidebar)
-    side.setContentsMargins(18, 30, 18, 20)
-    side.setSpacing(13)
+    side.setContentsMargins(16, 24, 16, 24)
+    side.setSpacing(12)
     side.addWidget(label("LemmeRecall", "brand"))
     side.addWidget(label("记住生活，密码交给这里", "caption"))
     side.addSpacing(16)
@@ -100,12 +140,17 @@ def build_shell(w):
     settings = QVBoxLayout(w.settings)
     settings.setContentsMargins(26, 26, 26, 26)
     settings.setSpacing(12)
-    settings.addWidget(label("保险库与备份", "pageTitle"))
+    settings.addWidget(label("设置", "pageTitle"))
+    settings.addWidget(label("保险库", "section"))
     for text, glyph, callback in [
         ("创建保险库", "plus", w.create_vault), ("打开 / 解锁保险库", "folder", w.open_vault),
         ("立即锁定", "lock", w.lock_vault), ("加密备份", "copy", w.backup_vault),
         ("从备份恢复", "import", w.restore_vault), ("修改主密码", "lock", w.change_password),
     ]:
+        if text == "加密备份":
+            settings.addWidget(label("备份与恢复", "section"))
+        elif text == "修改主密码":
+            settings.addWidget(label("安全", "section"))
         b = button(text, glyph, callback)
         w.vault_buttons.append(b)
         if text == "立即锁定":
@@ -120,13 +165,20 @@ def build_shell(w):
     w.idle_choice.setCurrentIndex(1)
     settings.addWidget(w.idle_choice)
     settings.addWidget(label("自动锁定设置仅本次运行有效。", "caption"))
+    settings.addWidget(label("界面", "section"))
+    w.reduce_motion = QCheckBox("减少动态效果")
+    w.reduce_motion.setChecked(not motion_enabled())
+    w.reduce_motion.toggled.connect(set_reduced_motion)
+    settings.addWidget(w.reduce_motion)
+    settings.addWidget(label("关闭颜色过渡，仅本次运行有效。", "caption"))
+    w.settings.resize(470, 680)
     w.vault_label = label("体验模式 · 退出不保存", "caption")
     w.vault_label.setWordWrap(True)
     side.addWidget(w.vault_label)
     shell.addWidget(sidebar)
     main = QVBoxLayout()
-    main.setContentsMargins(26, 26, 26, 16)
-    main.setSpacing(18)
+    main.setContentsMargins(24, 24, 24, 16)
+    main.setSpacing(16)
     header = QHBoxLayout()
     title = QVBoxLayout()
     w.page_title = label("全部账号", "pageTitle")
@@ -142,7 +194,7 @@ def build_shell(w):
     header.addWidget(w.manual)
     main.addLayout(header)
     w.session_banner = QFrame()
-    w.session_banner.setObjectName("card")
+    w.session_banner.setObjectName("hint")
     banner = QHBoxLayout(w.session_banner)
     w.session_message = label("体验模式：内容仅保留到退出。创建或打开保险库即可保存。", "muted")
     w.session_message.setWordWrap(True)
@@ -160,6 +212,10 @@ def build_shell(w):
     w.search = QLineEdit()
     w.search.setPlaceholderText("搜索账号、网址、用户名")
     w.search.setClearButtonEnabled(True)
+    w.search.setAccessibleName("搜索账号、网址、用户名")
+    search_label = label("搜索账号", "caption")
+    search_label.setBuddy(w.search)
+    left.addWidget(search_label)
     left.addWidget(w.search)
     w.result_count = label("0 个账号", "caption")
     left.addWidget(w.result_count)
@@ -168,12 +224,20 @@ def build_shell(w):
     w.accounts.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
     w.accounts.horizontalHeader().hide()
     w.accounts.setShowGrid(False)
-    w.accounts.setStyleSheet("QTableWidget {border:none;} QTableWidget::item {padding:12px 8px; border-bottom:1px solid #f0f3f8;}")
+    w.accounts.setObjectName("accounts")
+    w.accounts.setAccessibleName("账号列表")
     w.accounts.verticalHeader().setDefaultSectionSize(72)
     w.accounts.setItemDelegate(AccountDelegate(w.accounts))
     w.accounts.setMouseTracking(True)
     left.addWidget(w.accounts, 1)
+    w.empty_state = label("还没有账号，点击上方新增或导入。", "muted")
+    w.empty_state.setWordWrap(True)
+    left.addWidget(w.empty_state)
+    w.clear_search = button("清除搜索和分类", "search", lambda: clear_filters(w))
+    w.clear_search.hide()
+    left.addWidget(w.clear_search)
     list_panel.setMinimumWidth(270)
+    card_shadow(list_panel)
     splitter.addWidget(list_panel)
     panel = QFrame()
     panel.setObjectName("detailPanel")
@@ -188,8 +252,8 @@ def build_shell(w):
     outer.addWidget(detail_scroll)
     detail = QVBoxLayout(content)
     detail.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
-    detail.setContentsMargins(26, 28, 26, 24)
-    detail.setSpacing(18)
+    detail.setContentsMargins(24, 24, 24, 24)
+    detail.setSpacing(16)
     top = QHBoxLayout()
     w.detail_title = label("欢迎使用", "detailTitle")
     w.detail_title.setWordWrap(True)
@@ -211,7 +275,8 @@ def build_shell(w):
         value = QLineEdit()
         value.setReadOnly(True)
         value.setFrame(False)
-        value.setStyleSheet("background:transparent; border:none; padding:2px 0;")
+        value.setObjectName("detailValue")
+        value.setAccessibleName(text)
         if key == "password":
             value.setEchoMode(QLineEdit.EchoMode.Password)
         w.detail_fields[key] = value
@@ -219,11 +284,12 @@ def build_shell(w):
         row.addLayout(col, 1)
         if key == "password":
             w.reveal = button("", "eye", lambda: toggle_password(w), "icon")
-            w.reveal.setToolTip("显示 / 隐藏密码")
+            w.reveal.setToolTip("显示密码")
             row.addWidget(w.reveal)
         if key in ("username", "password"):
             b = button("", "copy", lambda checked=False, f=key: w.copy_selected(f), "icon")
             b.setToolTip("复制" + text)
+            b.setAccessibleName("复制" + text)
             setattr(w, "copy_user" if key == "username" else "copy_password", b)
             row.addWidget(b)
         detail.addWidget(card)
@@ -234,13 +300,14 @@ def build_shell(w):
     w.detail_notes.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
     w.detail_notes.setMinimumHeight(65)
     detail.addWidget(w.detail_notes, 1)
-    w.delete_button = button("移入回收站", "trash", w.delete_selected, "quiet")
+    w.delete_button = button("移入回收站", "trash", w.delete_selected, "danger")
     detail.addWidget(w.delete_button, 0, Qt.AlignmentFlag.AlignRight)
     panel.setMinimumWidth(350)
+    card_shadow(panel)
     splitter.addWidget(panel)
     splitter.setSizes([340, 580])
     main.addWidget(splitter, 1)
-    w.status = label("", "notice")
+    w.status = NoticeLabel()
     w.status.setWordWrap(True)
     main.addWidget(w.status)
     shell.addLayout(main, 1)
@@ -282,9 +349,16 @@ def show_details(w):
     index = w.accounts.currentRow()
     entry = w.store.entries.get(w.visible_ids[index]) if not w._locked_view and 0 <= index < len(w.visible_ids) else None
     w.detail_fields["password"].setEchoMode(QLineEdit.EchoMode.Password)
+    w.reveal.setAccessibleName("显示密码")
+    w.reveal.setToolTip("显示密码")
     w.reveal.setEnabled(bool(entry and entry.record.password))
     w.detail_title.setText((entry.record.name or "未命名账号") if entry else ("已锁定" if w._locked_view else "选择一个账号"))
-    w.detail_tags.setText(("  /  ".join(entry.record.tags) or "默认分组") if entry else "在左侧查找，或添加你的第一个账号")
+    w.detail_tags.setText(("  /  ".join(entry.record.tags) or "默认分组") if entry else ("打开保险库后继续使用" if w._locked_view else "在左侧查找，或添加你的第一个账号"))
+    empty = not w.visible_ids and not w._locked_view
+    w.empty_state.setVisible(empty)
+    filtered = bool(w.search.text() or (w.navigation.currentItem() and w.navigation.currentItem().data(Qt.ItemDataRole.UserRole) is not None))
+    w.empty_state.setText("没有匹配结果，可清除搜索和分类重试。" if filtered else "还没有账号，点击上方新增或导入。")
+    w.clear_search.setVisible(empty and filtered)
     for key, field in w.detail_fields.items():
         field.setText((getattr(entry.record, key) or "") if entry else "")
     w.detail_notes.setText((entry.record.notes or "暂无备注") if entry else "")
@@ -298,3 +372,12 @@ def show_details(w):
 def toggle_password(w):
     field = w.detail_fields["password"]
     field.setEchoMode(QLineEdit.EchoMode.Normal if field.echoMode() == QLineEdit.EchoMode.Password else QLineEdit.EchoMode.Password)
+
+    action = "隐藏密码" if field.echoMode() == QLineEdit.EchoMode.Normal else "显示密码"
+    w.reveal.setToolTip(action)
+    w.reveal.setAccessibleName(action)
+
+
+def clear_filters(w):
+    w.search.clear()
+    w.navigation.setCurrentRow(0)

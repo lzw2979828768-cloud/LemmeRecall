@@ -4,6 +4,8 @@ from PySide6.QtWidgets import (
     QMessageBox, QPlainTextEdit, QPushButton, QVBoxLayout,
 )
 
+from .appearance import Button as QPushButton, DesignDialog as QDialog, error_label
+
 from .application import EntryEdit, incomplete
 from .domain import FIELDS, LABELS, ImportProblem
 
@@ -45,11 +47,13 @@ class EditDialog(QDialog):
         self.summary = QLabel("修改后保存即可。分类每行一个，可填写工作、学习或自定义名称。")
         self.summary.setWordWrap(True)
         layout.addWidget(self.summary)
+        self.error = error_label(layout)
         actions = QHBoxLayout()
         cancel = QPushButton("取消编辑")
         cancel.clicked.connect(self.reject)
         self.save = QPushButton("保存修改")
         self.save.setObjectName("primary")
+        self.save.setDefault(True)
         self.save.clicked.connect(self.commit)
         actions.addWidget(cancel)
         actions.addWidget(self.save)
@@ -97,7 +101,7 @@ class EditDialog(QDialog):
                 resolve_review=resolved, keep_independent=independent)
             self.changed = run_job(self, callback) if getattr(self.edit.store, "persistent", False) else callback()
         except ImportProblem as exc:
-            QMessageBox.warning(self, "未保存", str(exc))
+            self.error.setText(str(exc))
             return
         self.accept()
 

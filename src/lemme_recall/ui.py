@@ -9,6 +9,9 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget, QInputDialog, QProgressDialog, QApplication, QPlainTextEdit,
 )
 
+from PySide6.QtWidgets import QDialog as NativeDialog
+from .appearance import Button as QPushButton, DesignDialog as QDialog, error_label, mark_invalid
+
 from .application import MemoryStore, search_entries, TrashAction
 from .domain import FIELDS, LABELS, ImportProblem, validate
 from .importers import candidates, parse_file
@@ -119,7 +122,9 @@ class MappingDialog(QDialog):
         self.separator.addItems([";", ",", "|", "不拆分"])
         form.addRow("标签分隔方式", self.separator)
         layout.addLayout(form)
+        self.error = error_label(layout)
         button = QPushButton("生成导入预览")
+        button.setObjectName("primary")
         button.clicked.connect(self.preview)
         layout.addWidget(button)
 
@@ -128,7 +133,7 @@ class MappingDialog(QDialog):
         try:
             self.rows = candidates(self.source, mapping, self.separator.currentText())
         except ImportProblem as exc:
-            QMessageBox.warning(self, "映射需要调整", str(exc))
+            self.error.setText(str(exc))
             return
         self.accept()
 
@@ -156,10 +161,17 @@ class ManualDialog(QDialog):
         self.missing.toggled.connect(lambda checked: self.inputs["password"].setDisabled(checked))
         form.addRow(self.missing)
         layout.addLayout(form)
+        self.error = error_label(layout)
+        actions = QHBoxLayout()
+        cancel = QPushButton("取消")
+        cancel.clicked.connect(self.reject)
+        actions.addWidget(cancel)
         button = QPushButton("保存账号")
+        button.setDefault(True)
         button.setObjectName("primary")
         button.clicked.connect(self.preview)
-        layout.addWidget(button)
+        actions.addWidget(button)
+        layout.addLayout(actions)
 
     def preview(self):
         values = {k: edit.toPlainText() if isinstance(edit, QPlainTextEdit) else edit.text() for k, edit in self.inputs.items()}
@@ -168,8 +180,12 @@ class ManualDialog(QDialog):
             values["password"] = None
         self.row = validate(1, values)
         if self.row.errors:
-            QMessageBox.warning(self, "请修正输入", "；".join(self.row.errors))
+            self.error.setText("；".join(self.row.errors))
+            mark_invalid(self.inputs["name"], True)
+            self.inputs["name"].setFocus()
             return
+        mark_invalid(self.inputs["name"], False)
+        self.error.clear()
         self.accept()
 
 
@@ -183,6 +199,7 @@ class ReviewDialog(QDialog):
         self.resize(1040, 760)
         layout = QVBoxLayout(self)
         self.progress = QLabel()
+        self.progress.setObjectName("section")
         self.progress.setWordWrap(True)
         layout.addWidget(self.progress)
         self.preview = table(["序号", "名称", "网址", "用户名", "密码状态", "处理状态"])
@@ -219,6 +236,7 @@ class ReviewDialog(QDialog):
         bottom = QHBoxLayout()
         cancel = QPushButton("取消整个批次")
         cancel.clicked.connect(self.reject)
+        self.error = error_label(layout)
         self.confirm = QPushButton("确认导入")
         self.confirm.setObjectName("primary")
         self.confirm.clicked.connect(self.commit)
@@ -306,7 +324,7 @@ class ReviewDialog(QDialog):
             else:
                 self.review.commit(confirmed=True)
         except ImportProblem as exc:
-            QMessageBox.warning(self, "未应用", str(exc))
+            self.error.setText(str(exc))
             return
         self.accept()
 
@@ -443,7 +461,7 @@ class MainWindow(QMainWindow):
             self.store.request_lock()
             self.epoch += 1
             self.clipboard_guard.clear_owned()
-            for dialog in self.findChildren(QDialog):
+            for dialog in self.findChildren(NativeDialog):
                 if not getattr(dialog, "vault_overview", False):
                     dialog.hide()
             self.accounts.setRowCount(0)
@@ -465,7 +483,7 @@ class MainWindow(QMainWindow):
 
     def finish_lock(self):
         # 先关闭并遮蔽敏感弹窗；后台临界操作完成后再销毁会话密钥。
-        for dialog in reversed(self.findChildren(QDialog)):
+        for dialog in reversed(self.findChildren(NativeDialog)):
             if getattr(dialog, "vault_overview", False):
                 continue
             dialog.reject()
@@ -495,7 +513,7 @@ class MainWindow(QMainWindow):
         value = getattr(entry.record, field) if entry else None
         if value not in (None, ""):
             self.clipboard_guard.copy(value)
-            self.status.setText("已复制，30 秒后仅清理本次复制的内容。")
+            self.status.flash("已复制，30 秒后仅清理本次复制的内容。")
 
     def delete_selected(self):
         row = self.accounts.currentRow()
@@ -616,6 +634,8 @@ class MainWindow(QMainWindow):
         if self._locked_view:
             self.accounts.setRowCount(0)
             self.visible_ids = []
+            self.empty_state.hide()
+            self.clear_search.hide()
             self.set_actions()
             return
         row = self.accounts.currentRow()

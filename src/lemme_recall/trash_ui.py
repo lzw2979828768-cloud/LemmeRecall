@@ -1,5 +1,7 @@
 from datetime import datetime
 from PySide6.QtWidgets import QDialog, QLabel, QMessageBox, QPushButton, QVBoxLayout
+from .appearance import Button as QPushButton, DesignDialog as QDialog
+
 from .application import TrashAction
 from .domain import ImportProblem
 
@@ -16,6 +18,8 @@ class TrashDialog(QDialog):
         self.rows = table(["名称", "网址", "用户名", "删除时间（UTC）"])
         layout.addWidget(self.rows)
         self.restore_button = QPushButton("恢复所选账号")
+        self.restore_button.setObjectName("primary")
+        self.rows.itemSelectionChanged.connect(lambda: self.restore_button.setEnabled(self.rows.currentRow() >= 0))
         self.restore_button.clicked.connect(self.restore_selected)
         layout.addWidget(self.restore_button)
         self.reload()
@@ -27,6 +31,7 @@ class TrashDialog(QDialog):
         fill(self.rows, [(e.record.name, e.record.url, e.record.username, e.deleted_at)
                          for e in entries])
         self.rows.setCurrentCell(-1, -1)
+        self.restore_button.setEnabled(False)
 
     def restore_selected(self):
         index = self.rows.currentRow()
