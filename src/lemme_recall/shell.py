@@ -81,7 +81,9 @@ def build_shell(w):
     side.setSpacing(13)
     side.addWidget(label("LemmeRecall", "brand"))
     side.addWidget(label("记住生活，密码交给这里", "caption"))
-    side.addSpacing(30)
+    side.addSpacing(16)
+    side.addWidget(button(" 我的保险库", "folder", w.show_vault_manager, "quiet"))
+    side.addSpacing(6)
     side.addWidget(label("我的密码库", "section"))
     w.navigation = QListWidget()
     w.navigation.setObjectName("navigation")
@@ -278,7 +280,7 @@ def show_details(w):
     w.session_banner.setVisible(not persistent or w._locked_view)
     w.session_message.setText("保险库已锁定，打开后继续使用。" if w._locked_view else "体验模式：内容仅保留到退出。创建或打开保险库即可保存。")
     if persistent and not w._locked_view:
-        w.vault_label.setText("本地保险库 · 已解锁")
+        w.vault_label.setText(f"{w.current_vault_name} · 已解锁")
 
 
 def toggle_password(w):

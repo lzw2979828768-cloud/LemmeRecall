@@ -316,9 +316,11 @@ class ReviewDialog(QDialog):
 
 
 class MainWindow(QMainWindow):
-    def __init__(self):
+    def __init__(self, catalog=None):
         super().__init__()
         self.store = MemoryStore()
+        self.catalog = catalog
+        self.current_vault_name = "保险库"
         self._jobs = 0
         self._lock_pending = False
         self._locked_view = False
@@ -360,41 +362,67 @@ class MainWindow(QMainWindow):
         if isinstance(self.store, VaultStore):
             self.store.lock()
         self.store = store
+        self.current_vault_name = store.path.stem
+        if self.catalog is not None:
+            try:
+                self.catalog.register(store.path)
+                self.current_vault_name = self.catalog.entries()[self.catalog.key(store.path)]
+            except ImportProblem as exc:
+                QMessageBox.warning(self, "保险库已打开，但未记入列表", str(exc))
         self._locked_view = False
         self._lock_pending = False
         self.idle_guard.touch()
         self.epoch += 1
-        self.vault_label.setText(f"已解锁：{store.path} · 修订 {store.revision}")
+        self.vault_label.setToolTip(str(store.path))
         self.refresh_accounts()
         self.set_actions()
+
+    def show_vault_manager(self):
+        from .catalog import VaultCatalog
+        from .vault_manager_ui import VaultManagerDialog
+        if self._jobs:
+            return
+        if self.catalog is None:
+            self.catalog = VaultCatalog()
+        dialog = VaultManagerDialog(self)
+        dialog.exec()
+        dialog.deleteLater()
 
     def create_vault(self):
         if not self._switch_allowed():
             return
-        default = data_root() / "保险库" / str(uuid4()) / "保险库.lmr"
-        path, _ = QFileDialog.getSaveFileName(self, "创建加密保险库（不覆盖现有文件）", str(default), "保险库 (*.lmr)", options=QFileDialog.Option.DontUseNativeDialog)
-        if not path:
+        from .catalog import VaultCatalog
+        from .vault_manager_ui import CreateVaultDialog
+        catalog = self.catalog or VaultCatalog()
+        dialog = CreateVaultDialog(catalog.new_path(), self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            dialog.password.clear()
+            dialog.repeated.clear()
+            dialog.deleteLater()
             return
-        password, ok = QInputDialog.getText(self, "设置主密码", "至少 12 个字符。忘记主密码无法恢复：", QLineEdit.EchoMode.Password)
-        if not ok:
-            return
-        repeated, ok = QInputDialog.getText(self, "确认主密码", "请再次输入主密码：", QLineEdit.EchoMode.Password)
-        if not ok:
-            return
-        if password != repeated:
-            QMessageBox.warning(self, "未创建", "两次主密码不一致")
-            return
+        path, password, name = dialog.path.text(), dialog.password.text(), dialog.name.text().strip()
+        dialog.password.clear()
+        dialog.repeated.clear()
+        dialog.deleteLater()
         try:
             store = run_job(self, lambda: VaultStore.create(path, password), "正在创建加密保险库……")
             self.use_vault(store)
-            self.status.setText("保险库已创建。核对确认后的账号将加密保存。")
+            self.current_vault_name = name
+            if self.catalog is not None:
+                try:
+                    self.catalog.register(store.path, name)
+                except ImportProblem as exc:
+                    QMessageBox.warning(self, "保险库已创建，但名称未保存", str(exc))
+            self.refresh_accounts()
+            self.status.setText("保险库已创建，账号将保存到此保险库。")
         except ImportProblem as exc:
             QMessageBox.warning(self, "创建失败", str(exc))
 
-    def open_vault(self):
+    def open_vault(self, path=None):
         if not self._switch_allowed():
             return
-        path, _ = QFileDialog.getOpenFileName(self, "打开加密保险库", str(data_root()), "保险库 (*.lmr)", options=QFileDialog.Option.DontUseNativeDialog)
+        if not path or isinstance(path, bool):
+            path, _ = QFileDialog.getOpenFileName(self, "打开加密保险库", str(data_root()), "保险库 (*.lmr)", options=QFileDialog.Option.DontUseNativeDialog)
         if not path:
             return
         password, ok = QInputDialog.getText(self, "解锁保险库", "主密码：", QLineEdit.EchoMode.Password)
@@ -403,6 +431,7 @@ class MainWindow(QMainWindow):
         try:
             self.use_vault(run_job(self, lambda: VaultStore.unlock(path, password), "正在验证主密码与文件……"))
             self.status.setText("已打开保险库，选择账号即可查看详情。")
+            return True
         except ImportProblem as exc:
             QMessageBox.warning(self, "无法解锁", str(exc))
 
@@ -413,7 +442,8 @@ class MainWindow(QMainWindow):
             self.epoch += 1
             self.clipboard_guard.clear_owned()
             for dialog in self.findChildren(QDialog):
-                dialog.hide()
+                if not getattr(dialog, "vault_overview", False):
+                    dialog.hide()
             self.accounts.setRowCount(0)
             self.visible_ids = []
             from .shell import show_details, refresh_navigation
@@ -434,6 +464,8 @@ class MainWindow(QMainWindow):
     def finish_lock(self):
         # 先关闭并遮蔽敏感弹窗；后台临界操作完成后再销毁会话密钥。
         for dialog in reversed(self.findChildren(QDialog)):
+            if getattr(dialog, "vault_overview", False):
+                continue
             dialog.reject()
             if dialog is self.settings:
                 continue
@@ -606,7 +638,7 @@ class MainWindow(QMainWindow):
         show_details(self)
         self.result_count.setText(f"显示 {len(rows)} / {len(self.store.entries)} 条账号" + (" · 没有匹配结果" if not rows and self.store.entries else ""))
         if isinstance(self.store, VaultStore) and not self.store.locked:
-            self.vault_label.setText("本地保险库 · 已解锁")
+            self.vault_label.setText(f"{self.current_vault_name} · 已解锁")
         self.set_actions()
 
     def edit_selected(self):

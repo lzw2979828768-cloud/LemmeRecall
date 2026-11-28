@@ -100,6 +100,14 @@ def test_vault_ui_create_save_reopen_backup_restore(app, monkeypatch, tmp_path):
     monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a, **kw: (str(path), ""))
     monkeypatch.setattr(QInputDialog, "getText", lambda *a, **kw: (password, True))
     monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
+    from lemme_recall.vault_manager_ui import CreateVaultDialog
+    def create_exec(dialog):
+        dialog.path.setText(str(path))
+        dialog.password.setText(password)
+        dialog.repeated.setText(password)
+        dialog.validate()
+        return dialog.result()
+    monkeypatch.setattr(CreateVaultDialog, "exec", create_exec)
     window = MainWindow()
     window.create_vault()
     assert isinstance(window.store, VaultStore) and path.exists()
