@@ -5,7 +5,101 @@ from datetime import datetime, timezone
 from types import MappingProxyType
 from uuid import uuid4
 
-from .domain import Candidate, Entry, ImportProblem, assess
+from .domain import Candidate, Entry, ImportProblem, assess, validate, FIELDS
+
+
+def source_labels(entry):
+    """兼容既有来源字符串，不将批次、序号或时间当作来源分类。"""
+    return tuple(dict.fromkeys(s.partition(" · 记录 ")[0] for s in entry.sources))
+
+
+@dataclass(frozen=True)
+class EntrySummary:
+    entry_id: str
+    name: str
+    url: str
+    username: str
+    password_status: str
+    needs_review: bool
+    sources: tuple[str, ...]
+
+
+def search_entries(store, query="", source=None, needs_review=None):
+    """只检索名称、网址和用户名，返回不携带秘密的摘要。"""
+    if getattr(store, "locked", False):
+        return ()
+    needle = query.strip().casefold()
+    result = []
+    for entry in store.entries.values():
+        r = entry.record
+        if needle and not any(needle in value.casefold() for value in (r.name, r.url, r.username)):
+            continue
+        if source is not None and source not in source_labels(entry):
+            continue
+        if needs_review is not None and entry.needs_review != needs_review:
+            continue
+        result.append(EntrySummary(entry.entry_id, r.name, r.url, r.username, r.password_status,
+                                   entry.needs_review, source_labels(entry)))
+    return tuple(result)
+
+
+def incomplete(record):
+    return not record.url.strip() or not record.username.strip() or record.password in (None, "")
+
+
+class EntryEdit:
+    """绑定开始编辑时的修订号；所有决定均只修改所选条目。"""
+    def __init__(self, store, entry_id):
+        if getattr(store, "locked", False) or entry_id not in store.entries:
+            raise ImportProblem("账号不可用，请重新解锁或选择")
+        self.store, self.entry_id = store, entry_id
+        self.base_revision = store.revision
+        self.original = store.entries[entry_id]
+        self.cancelled = False
+        self.saved = False
+        self.batch_id = str(uuid4())
+
+    def _active(self):
+        if self.cancelled or self.saved:
+            raise ImportProblem("编辑已结束，请重新打开账号")
+        if getattr(self.store, "locked", False) or self.store.revision != self.base_revision:
+            raise ImportProblem("资料已变化或保险库已锁定，请重新打开账号核对")
+
+    def preview(self, values):
+        self._active()
+        candidate = validate(1, values)
+        if candidate.errors:
+            raise ImportProblem("；".join(candidate.errors))
+        others = {k: e for k, e in self.store.entries.items() if k != self.entry_id}
+        assessment = assess(candidate, others)
+        changes = tuple(k for k in FIELDS if getattr(candidate.record, k) != getattr(self.original.record, k))
+        return candidate.record, assessment, changes
+
+    def commit(self, values, *, confirmed=False, resolve_review=False, keep_independent=False):
+        record, assessment, _ = self.preview(values)
+        if not confirmed:
+            raise ImportProblem("请先核对字段差异并确认保存")
+        if assessment.matches and not keep_independent:
+            raise ImportProblem("与其他账号重复或冲突，请明确确认作为独立账号保留")
+        if resolve_review and incomplete(record):
+            raise ImportProblem("网址、用户名或密码仍不完整，不能标记为已核对")
+        pending = incomplete(record) or not resolve_review
+        old = self.original
+        if record == old.record and pending == old.needs_review:
+            self.saved = True
+            return False
+        # 来源记录保留；单纯调整核对状态不重复保存相同内容历史。
+        entry = replace(old, record=record, needs_review=pending,
+                        history=old.history + ((old.record,) if record != old.record else ()))
+        draft = dict(self.store.entries)
+        draft[self.entry_id] = entry
+        self.store.apply(draft, self.base_revision, self.batch_id)
+        self.saved = True
+        return True
+
+    def cancel(self):
+        self.cancelled = True
+        self.original = None
 
 
 @dataclass(frozen=True)

@@ -9,7 +9,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget, QInputDialog, QProgressDialog,
 )
 
-from .application import MemoryStore
+from .application import MemoryStore, search_entries, source_labels
 from .domain import FIELDS, LABELS, ImportProblem, validate
 from .importers import candidates, parse_file
 from .vault import VaultStore, data_root
@@ -277,6 +277,7 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.store = MemoryStore()
         self.epoch = 0
+        self.visible_ids = []
         self.worker = None
         self.setWindowTitle("LemmeRecall · 账密导入整理原型")
         self.resize(1120, 720)
@@ -320,8 +321,30 @@ class MainWindow(QMainWindow):
         self.status = QLabel("从手动添加或选择文件开始。CSV 先映射字段；JSON 使用标准格式 v1。")
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
+        filters = QHBoxLayout()
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("搜索名称、网址或用户名（不搜索密码）")
+        self.source_filter = QComboBox()
+        self.source_filter.addItem("全部来源", None)
+        self.review_filter = QComboBox()
+        self.review_filter.addItem("全部状态", None)
+        self.review_filter.addItem("待核对", True)
+        self.review_filter.addItem("已核对", False)
+        self.edit_button = QPushButton("编辑所选账号")
+        self.edit_button.clicked.connect(self.edit_selected)
+        filters.addWidget(self.search, 3)
+        filters.addWidget(self.source_filter, 2)
+        filters.addWidget(self.review_filter)
+        filters.addWidget(self.edit_button)
+        layout.addLayout(filters)
+        self.search.textChanged.connect(self.refresh_accounts)
+        self.source_filter.currentIndexChanged.connect(self.refresh_accounts)
+        self.review_filter.currentIndexChanged.connect(self.refresh_accounts)
+        self.result_count = QLabel("显示 0 / 0 条账号")
+        layout.addWidget(self.result_count)
         self.accounts = table(["名称", "网址", "用户名", "密码状态", "核对状态", "来源"])
         self.accounts.cellDoubleClicked.connect(self.view_entry)
+        self.accounts.itemSelectionChanged.connect(self.set_actions)
         layout.addWidget(self.accounts)
         self.set_actions()
 
@@ -331,6 +354,10 @@ class MainWindow(QMainWindow):
         enabled = self.demo.isChecked() and not busy and unlocked
         self.manual.setEnabled(enabled)
         self.file.setEnabled(enabled)
+        self.search.setEnabled(unlocked)
+        self.source_filter.setEnabled(unlocked)
+        self.review_filter.setEnabled(unlocked)
+        self.edit_button.setEnabled(enabled and 0 <= self.accounts.currentRow() < len(self.visible_ids))
         for i, button in enumerate(self.vault_buttons):
             button.setEnabled((not busy if i != 2 else True) and (i < 2 or i == 4 or (isinstance(self.store, VaultStore) and unlocked)))
 
@@ -391,6 +418,9 @@ class MainWindow(QMainWindow):
             self.store.lock()
             self.epoch += 1
             self.accounts.setRowCount(0)
+            self.visible_ids = []
+            self.search.clear()
+            self.refresh_accounts()
             self.vault_label.setText("保险库已锁定。请使用打开／解锁重新输入主密码。")
             self.status.setText("账号已隐藏，未完成的文件解析结果不会应用。")
             self.set_actions()
@@ -455,16 +485,60 @@ class MainWindow(QMainWindow):
             if checked is not None:
                 checked.lock()
 
-    def refresh_accounts(self):
-        fill(self.accounts, [(e.record.name, e.record.url, e.record.username, e.record.password_status,
-                              "待核对" if e.needs_review else "已核对", "\n".join(e.sources)) for e in self.store.entries.values()])
+    def refresh_accounts(self, *args):
+        row = self.accounts.currentRow()
+        selected = self.visible_ids[row] if 0 <= row < len(self.visible_ids) else None
+        current_source = self.source_filter.currentData()
+        labels = sorted({label for e in self.store.entries.values() for label in source_labels(e)})
+        self.source_filter.blockSignals(True)
+        self.source_filter.clear()
+        self.source_filter.addItem("全部来源", None)
+        for label in labels:
+            self.source_filter.addItem(label, label)
+        index = self.source_filter.findData(current_source)
+        self.source_filter.setCurrentIndex(max(0, index))
+        self.source_filter.blockSignals(False)
+        rows = search_entries(self.store, self.search.text(), self.source_filter.currentData(), self.review_filter.currentData())
+        self.visible_ids = [entry.entry_id for entry in rows]
+        fill(self.accounts, [(e.name, e.url, e.username, e.password_status,
+                              "待核对" if e.needs_review else "已核对", "\n".join(e.sources)) for e in rows])
+        self.accounts.clearSelection()
+        self.accounts.setCurrentCell(-1, -1)
+        if selected in self.visible_ids:
+            self.accounts.selectRow(self.visible_ids.index(selected))
+        self.result_count.setText(f"显示 {len(rows)} / {len(self.store.entries)} 条账号" + (" · 没有匹配结果" if not rows and self.store.entries else ""))
         if isinstance(self.store, VaultStore) and not self.store.locked:
             self.vault_label.setText(f"已解锁：{self.store.path} · 修订 {self.store.revision}")
+        self.set_actions()
+
+    def edit_selected(self):
+        index = self.accounts.currentRow()
+        if 0 <= index < len(self.visible_ids):
+            self.edit_entry(self.visible_ids[index])
+
+    def edit_entry(self, entry_id):
+        from .edit_ui import EditDialog
+        if not self.demo.isChecked() or getattr(self.store, "locked", False):
+            return
+        try:
+            dialog = EditDialog(self.store, entry_id, self)
+        except ImportProblem as exc:
+            QMessageBox.warning(self, "无法编辑", str(exc))
+            return
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self.status.setText(("账号修改已加密保存。" if isinstance(self.store, VaultStore) else "账号修改已应用到内存会话。")
+                                if dialog.changed else "字段和核对状态均未变化，无需保存。")
+            self.refresh_accounts()
+        else:
+            self.status.setText("已取消编辑，账号未改变。")
+        dialog.clear_sensitive()
+        dialog.deleteLater()
 
     def view_entry(self, index, column):
-        if getattr(self.store, "locked", False):
+        if getattr(self.store, "locked", False) or not 0 <= index < len(self.visible_ids):
             return
-        entry = list(self.store.entries.values())[index]
+        entry_id = self.visible_ids[index]
+        entry = self.store.entries[entry_id]
         dialog = QDialog(self)
         dialog.setWindowTitle("账号详情")
         dialog.resize(650, 440)
@@ -477,10 +551,16 @@ class MainWindow(QMainWindow):
         reveal.toggled.connect(refresh)
         layout.addWidget(details)
         layout.addWidget(reveal)
+        edit = QPushButton("编辑此账号／处理待核对")
+        edit.setEnabled(self.demo.isChecked())
+        edit.clicked.connect(dialog.accept)
+        layout.addWidget(edit)
         refresh()
-        dialog.exec()
+        accepted = dialog.exec() == QDialog.DialogCode.Accepted
         details.clearContents()
         dialog.deleteLater()
+        if accepted:
+            self.edit_entry(entry_id)
 
     def add_manual(self):
         dialog = ManualDialog(self)

@@ -147,3 +147,107 @@ def test_lock_discards_late_parser_results(app, tmp_path):
     window.loaded(parse_bytes(b"name\nDemo", "csv"))
     assert not window.store.entries and window.accounts.rowCount() == 0
     window.close()
+
+
+def test_filtered_selection_edits_correct_id_and_resolves_pending(app, monkeypatch):
+    from lemme_recall.edit_ui import EditDialog
+    window = MainWindow()
+    window.demo.setChecked(True)
+    for name, user, source in [("第一个账号", "first", "来源 A"), ("待补全账号", "", "来源 B")]:
+        plan = window.store.begin((validate(1, dict(name=name, url="https://demo.example", username=user, password="DEMO_ONLY")),), source)
+        plan.decide("add")
+        plan.commit(confirmed=True)
+    first, second = tuple(window.store.entries)
+    original = window.store.entries[first]
+    window.refresh_accounts()
+    window.search.setText("待补全")
+    window.source_filter.setCurrentIndex(window.source_filter.findData("来源 B"))
+    window.review_filter.setCurrentIndex(window.review_filter.findData(True))
+    assert window.visible_ids == [second] and window.accounts.rowCount() == 1
+    window.accounts.selectRow(0)
+    assert window.edit_button.isEnabled()
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
+    def edit_exec(dialog):
+        assert dialog.edit.entry_id == second
+        dialog.inputs["username"].setText("filled")
+        dialog.preview_button.click()
+        dialog.resolved.setChecked(True)
+        dialog.save.click()
+        return dialog.result()
+    monkeypatch.setattr(EditDialog, "exec", edit_exec)
+    window.edit_button.click()
+    assert window.store.entries[first] == original
+    assert not window.store.entries[second].needs_review
+    assert window.accounts.rowCount() == 0 and not window.edit_button.isEnabled()
+    window.review_filter.setCurrentIndex(0)
+    assert window.visible_ids == [second]
+    window.close()
+
+
+def test_edit_preview_invalidates_and_preserves_untouched_multiline_fields(app, monkeypatch):
+    from lemme_recall.edit_ui import EditDialog
+    store = MemoryStore()
+    values = dict(name="演示", url="https://demo.example", username="demo", password=" DEMO_SPACES ",
+                  notes="第一行\r\n第二行", tags=["含;分号", "含\n换行"])
+    plan = store.begin((validate(1, values),), "测试")
+    plan.decide("add")
+    plan.commit(confirmed=True)
+    key = next(iter(store.entries))
+    old = store.entries[key]
+    dialog = EditDialog(store, key)
+    dialog.inputs["name"].setText("新名称")
+    dialog.preview_button.click()
+    assert dialog.save.isEnabled()
+    assert dialog.details.item(3, 1).text() == "已提供（隐藏）"
+    dialog.inputs["name"].setText("再次修改")
+    assert not dialog.save.isEnabled() and dialog.preview_values is None
+    dialog.preview_button.click()
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.No)
+    dialog.save.click()
+    assert store.entries[key] == old
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
+    dialog.save.click()
+    new = store.entries[key].record
+    assert new.name == "再次修改" and new.notes == values["notes"]
+    assert new.tags == tuple(values["tags"]) and new.password == values["password"]
+    dialog.clear_sensitive()
+
+
+def test_edit_dialog_cancel_and_incomplete_state(app):
+    from lemme_recall.edit_ui import EditDialog
+    store = MemoryStore()
+    plan = store.begin((validate(1, dict(name="待补全", password=None)),), "测试")
+    plan.decide("add")
+    plan.commit(confirmed=True)
+    key = next(iter(store.entries))
+    old = store.entries[key]
+    dialog = EditDialog(store, key)
+    dialog.inputs["notes"].setPlainText("补充说明\n新一行")
+    dialog.preview_button.click()
+    assert not dialog.resolved.isEnabled()
+    assert dialog.preview_values["notes"] == "补充说明\n新一行"
+    dialog.reject()
+    dialog.clear_sensitive()
+    assert store.entries[key] == old
+
+
+def test_persistent_editor_saves_and_survives_reopen(app, tmp_path, monkeypatch):
+    from lemme_recall.edit_ui import EditDialog
+    from lemme_recall.vault import VaultStore
+    password = "DEMO_MASTER_EDIT_UI"
+    store = VaultStore.create(tmp_path / "编辑测试.lmr", password)
+    plan = store.begin((validate(1, dict(name="演示", url="https://demo.example", username="", password="DEMO_ONLY")),), "测试")
+    plan.decide("add")
+    plan.commit(confirmed=True)
+    key = next(iter(store.entries))
+    dialog = EditDialog(store, key)
+    dialog.inputs["username"].setText("fixed")
+    dialog.preview_button.click()
+    dialog.resolved.setChecked(True)
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
+    dialog.save.click()
+    assert dialog.result() == QDialog.DialogCode.Accepted
+    dialog.clear_sensitive()
+    store.lock()
+    reopened = VaultStore.unlock(store.path, password)
+    assert reopened.entries[key].record.username == "fixed" and not reopened.entries[key].needs_review
