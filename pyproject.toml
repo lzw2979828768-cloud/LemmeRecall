@@ -4,10 +4,10 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "lemme-recall"
-version = "0.1.0"
+version = "0.2.0"
 description = "LemmeRecall 虚构账密导入核对桌面原型"
 requires-python = ">=3.11"
-dependencies = ["PySide6>=6.8,<7"]
+dependencies = ["PySide6>=6.8,<7", "cryptography>=44,<49", "argon2-cffi>=23.1,<26", "filelock>=3.16,<4"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8,<10"]

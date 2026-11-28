@@ -1,4 +1,4 @@
-"""内存事务原型：逐行核对草稿，一次确认后才替换会话状态。"""
+"""逐行核对草稿；通过存储接口提交后才发布结果。"""
 
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
@@ -34,6 +34,12 @@ class MemoryStore:
 
     def begin(self, rows: tuple[Candidate, ...], source: str):
         return Review(self, rows, source)
+
+    def apply(self, entries, expected_revision, batch_id):
+        if self.revision != expected_revision:
+            raise ImportProblem("资料已变化，请重新核对")
+        self._entries = dict(entries)
+        self.revision += 1
 
 
 class Review:
@@ -104,8 +110,7 @@ class Review:
         if not self.ready or not confirmed:
             raise ImportProblem("请完成所有记录核对并确认汇总")
         result = self.summary()
-        self.store._entries = dict(self._draft)
-        self.store.revision += 1
+        self.store.apply(self._draft, self.base_revision, self.batch_id)
         self.result = result
         return result
 

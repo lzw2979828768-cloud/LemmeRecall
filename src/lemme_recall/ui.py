@@ -1,16 +1,50 @@
-"""中文桌面原型；所有已确认记录仅留在本次进程内存。"""
+"""中文桌面原型：内存演示与本地加密保险库。"""
 
-from PySide6.QtCore import QThread, Signal
+from PySide6.QtCore import QThread, Signal, Qt
+from uuid import uuid4
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QDialog,
     QFileDialog, QFormLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
     QMainWindow, QMessageBox, QPushButton, QTableWidget, QTableWidgetItem,
-    QVBoxLayout, QWidget,
+    QVBoxLayout, QWidget, QInputDialog, QProgressDialog,
 )
 
 from .application import MemoryStore
 from .domain import FIELDS, LABELS, ImportProblem, validate
 from .importers import candidates, parse_file
+from .vault import VaultStore, data_root
+
+
+class Job(QThread):
+    def __init__(self, callback):
+        super().__init__()
+        self.callback, self.value, self.error = callback, None, None
+
+    def run(self):
+        try:
+            self.value = self.callback()
+        except ImportProblem as exc:
+            self.error = str(exc)
+        except Exception:
+            self.error = "操作未完成，请检查文件权限与可用空间；请重新打开保险库核实状态"
+        finally:
+            self.callback = None
+
+
+def run_job(parent, callback, title="正在处理加密资料……"):
+    progress = QProgressDialog(title, "", 0, 0, parent)
+    progress.setCancelButton(None)
+    progress.setWindowModality(Qt.WindowModality.ApplicationModal)
+    progress.setWindowFlag(Qt.WindowType.WindowCloseButtonHint, False)
+    job = Job(callback)
+    job.finished.connect(progress.accept)
+    job.start()
+    progress.exec()
+    job.wait()
+    progress.deleteLater()
+    if job.error:
+        raise ImportProblem(job.error)
+    return job.value
 
 
 def table(headers):
@@ -125,8 +159,9 @@ class ReviewDialog(QDialog):
     def __init__(self, review, parent=None):
         super().__init__(parent)
         self.review = review
+        self.persistent = getattr(review.store, "persistent", False)
         self.invalid_count = sum(bool(row.errors) for row in review.rows)
-        self.setWindowTitle("导入预览与冲突核对 · 尚未写入会话")
+        self.setWindowTitle("导入预览与冲突核对 · 尚未保存")
         self.resize(1040, 760)
         layout = QVBoxLayout(self)
         self.progress = QLabel()
@@ -160,7 +195,7 @@ class ReviewDialog(QDialog):
         bottom = QHBoxLayout()
         cancel = QPushButton("取消整个批次")
         cancel.clicked.connect(self.reject)
-        self.confirm = QPushButton("确认汇总并应用到本次会话")
+        self.confirm = QPushButton("确认并加密保存" if self.persistent else "确认汇总并应用到本次会话")
         self.confirm.clicked.connect(self.commit)
         bottom.addWidget(cancel)
         bottom.addWidget(self.confirm)
@@ -173,7 +208,7 @@ class ReviewDialog(QDialog):
         self.target.clear()
         if self.review.ready:
             self.progress.setText("核对完成。" + self.review.summary().summary())
-            self.explanation.setText("确认后仅应用到本次会话；退出程序即清空。取消将丢弃整个批次。")
+            self.explanation.setText("确认后先创建加密备份，再保存到保险库。取消将丢弃整个批次。" if self.persistent else "确认后仅应用到本次会话；退出程序即清空。取消将丢弃整个批次。")
             self.details.setRowCount(0)
             for button in self.buttons.values():
                 button.setEnabled(False)
@@ -217,13 +252,16 @@ class ReviewDialog(QDialog):
             QMessageBox.warning(self, "无法继续", str(exc))
 
     def commit(self):
-        answer = QMessageBox.question(self, "确认本批次结果", self.review.summary().summary() + "\n仅在内存中保留。确认应用？",
+        answer = QMessageBox.question(self, "确认本批次结果", self.review.summary().summary() + ("\n确认加密保存到保险库？" if self.persistent else "\n仅在内存中保留。确认应用？"),
                                       QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                                       QMessageBox.StandardButton.No)
         if answer != QMessageBox.StandardButton.Yes:
             return
         try:
-            self.review.commit(confirmed=True)
+            if self.persistent:
+                run_job(self, lambda: self.review.commit(confirmed=True), "正在备份并加密保存……")
+            else:
+                self.review.commit(confirmed=True)
         except ImportProblem as exc:
             QMessageBox.warning(self, "未应用", str(exc))
             return
@@ -238,6 +276,7 @@ class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.store = MemoryStore()
+        self.epoch = 0
         self.worker = None
         self.setWindowTitle("LemmeRecall · 账密导入整理原型")
         self.resize(1120, 720)
@@ -247,10 +286,23 @@ class MainWindow(QMainWindow):
         title = QLabel("LemmeRecall  /  导入整理")
         title.setStyleSheet("font-size: 25px; font-weight: 600; padding: 12px 0;")
         layout.addWidget(title)
-        warning = QLabel("演示原型：仅使用虚构数据。尚无加密存储和备份恢复；关闭程序后全部记录消失。")
+        warning = QLabel("测试版本：请继续使用虚构数据验证。加密保险库可持久保存；内存演示模式退出即清空。主密码无法找回。")
         warning.setWordWrap(True)
         warning.setStyleSheet("background: #fff2ce; color: #684c14; padding: 12px;")
         layout.addWidget(warning)
+        vault_controls = QHBoxLayout()
+        self.vault_buttons = []
+        for label, callback in [("创建保险库", self.create_vault), ("打开／解锁", self.open_vault),
+                                ("立即锁定", self.lock_vault), ("加密备份", self.backup_vault),
+                                ("从备份恢复", self.restore_vault)]:
+            button = QPushButton(label)
+            button.clicked.connect(callback)
+            vault_controls.addWidget(button)
+            self.vault_buttons.append(button)
+        layout.addLayout(vault_controls)
+        self.vault_label = QLabel("当前：内存演示模式。需要持久保存时，请先创建或打开保险库。")
+        self.vault_label.setWordWrap(True)
+        layout.addWidget(self.vault_label)
         self.demo = QCheckBox("我确认本次仅使用虚构数据")
         self.demo.toggled.connect(self.set_actions)
         layout.addWidget(self.demo)
@@ -269,18 +321,175 @@ class MainWindow(QMainWindow):
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
         self.accounts = table(["名称", "网址", "用户名", "密码状态", "核对状态", "来源"])
+        self.accounts.cellDoubleClicked.connect(self.view_entry)
         layout.addWidget(self.accounts)
         self.set_actions()
 
     def set_actions(self):
-        enabled = self.demo.isChecked() and not (self.worker and self.worker.isRunning())
+        busy = bool(self.worker and self.worker.isRunning())
+        unlocked = not getattr(self.store, "locked", False)
+        enabled = self.demo.isChecked() and not busy and unlocked
         self.manual.setEnabled(enabled)
         self.file.setEnabled(enabled)
+        for i, button in enumerate(self.vault_buttons):
+            button.setEnabled((not busy if i != 2 else True) and (i < 2 or i == 4 or (isinstance(self.store, VaultStore) and unlocked)))
+
+    def _switch_allowed(self):
+        if not isinstance(self.store, VaultStore) and self.store.entries:
+            return QMessageBox.question(self, "切换模式", "切换将丢弃当前内存演示数据，继续？") == QMessageBox.StandardButton.Yes
+        return True
+
+    def use_vault(self, store):
+        if isinstance(self.store, VaultStore):
+            self.store.lock()
+        self.store = store
+        self.epoch += 1
+        self.vault_label.setText(f"已解锁：{store.path} · 修订 {store.revision}")
+        self.refresh_accounts()
+        self.set_actions()
+
+    def create_vault(self):
+        if not self._switch_allowed():
+            return
+        default = data_root() / "保险库" / str(uuid4()) / "保险库.lmr"
+        path, _ = QFileDialog.getSaveFileName(self, "创建加密保险库（不覆盖现有文件）", str(default), "保险库 (*.lmr)")
+        if not path:
+            return
+        password, ok = QInputDialog.getText(self, "设置主密码", "至少 12 个字符。忘记主密码无法恢复：", QLineEdit.EchoMode.Password)
+        if not ok:
+            return
+        repeated, ok = QInputDialog.getText(self, "确认主密码", "请再次输入主密码：", QLineEdit.EchoMode.Password)
+        if not ok:
+            return
+        if password != repeated:
+            QMessageBox.warning(self, "未创建", "两次主密码不一致")
+            return
+        try:
+            store = run_job(self, lambda: VaultStore.create(path, password), "正在创建加密保险库……")
+            self.use_vault(store)
+            self.status.setText("保险库已创建。核对确认后的账号将加密保存。")
+        except ImportProblem as exc:
+            QMessageBox.warning(self, "创建失败", str(exc))
+
+    def open_vault(self):
+        if not self._switch_allowed():
+            return
+        path, _ = QFileDialog.getOpenFileName(self, "打开加密保险库", str(data_root()), "保险库 (*.lmr)")
+        if not path:
+            return
+        password, ok = QInputDialog.getText(self, "解锁保险库", "主密码：", QLineEdit.EchoMode.Password)
+        if not ok:
+            return
+        try:
+            self.use_vault(run_job(self, lambda: VaultStore.unlock(path, password), "正在验证主密码与文件……"))
+            self.status.setText("已读取加密保存的账号。双击列表可核对详情。")
+        except ImportProblem as exc:
+            QMessageBox.warning(self, "无法解锁", str(exc))
+
+    def lock_vault(self):
+        if isinstance(self.store, VaultStore):
+            self.store.lock()
+            self.epoch += 1
+            self.accounts.setRowCount(0)
+            self.vault_label.setText("保险库已锁定。请使用打开／解锁重新输入主密码。")
+            self.status.setText("账号已隐藏，未完成的文件解析结果不会应用。")
+            self.set_actions()
+
+    def backup_vault(self):
+        directory = QFileDialog.getExistingDirectory(self, "选择加密备份目录", str(data_root()))
+        if not directory:
+            return
+        try:
+            path = run_job(self, lambda: self.store.backup(directory), "正在创建加密备份……")
+            self.status.setText(f"加密备份已创建：{path}")
+        except ImportProblem as exc:
+            QMessageBox.warning(self, "备份未完成", str(exc))
+
+    def restore_vault(self):
+        if not isinstance(self.store, VaultStore) or self.store.locked:
+            self.recover_vault()
+            return
+        path, _ = QFileDialog.getOpenFileName(self, "选择同一保险库的加密备份", str(self.store.path.parent / "备份"), "保险库 (*.lmr)")
+        if not path:
+            return
+        password, ok = QInputDialog.getText(self, "验证备份", "备份对应的主密码：", QLineEdit.EchoMode.Password)
+        if not ok:
+            return
+        try:
+            preview = run_job(self, lambda: self.store.inspect_backup(path, password), "正在验证备份……")
+            message = (f"当前 {len(self.store.entries)} 条账号；备份 {len(preview.state['entries'])} 条账号，修订 {preview.state['revision']}。\n"
+                       "恢复会替换整个账号集合，并先备份当前保险库。当前主密码保持不变。确认恢复？")
+            if QMessageBox.question(self, "确认恢复范围", message, QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                                    QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+                return
+            run_job(self, lambda: self.store.restore(preview, confirmed=True), "正在备份当前资料并恢复……")
+            self.refresh_accounts()
+            self.status.setText("恢复完成；恢复前的加密资料已保存在保险库旁的“备份”目录。")
+        except ImportProblem as exc:
+            QMessageBox.warning(self, "恢复未完成", str(exc))
+
+    def recover_vault(self):
+        if not self._switch_allowed():
+            return
+        path, _ = QFileDialog.getOpenFileName(self, "原库丢失或损坏：选择加密备份", str(data_root()), "保险库 (*.lmr)")
+        if not path:
+            return
+        password, ok = QInputDialog.getText(self, "验证备份", "备份对应的主密码：", QLineEdit.EchoMode.Password)
+        if not ok:
+            return
+        checked = None
+        try:
+            checked = run_job(self, lambda: VaultStore.unlock(path, password), "正在检查备份……")
+            if QMessageBox.question(self, "恢复到新文件", f"备份有 {len(checked.entries)} 条账号。将恢复到新文件，保留原库和备份，主密码沿用备份。继续？",
+                                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                                    QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+                return
+            target, _ = QFileDialog.getSaveFileName(self, "选择新的保险库文件", str(data_root() / "保险库" / str(uuid4()) / "保险库.lmr"), "保险库 (*.lmr)")
+            if not target:
+                return
+            self.use_vault(run_job(self, lambda: checked.recover_to(target), "正在恢复到新文件……"))
+            self.status.setText("已恢复到新保险库文件，原文件和备份均保持不变。")
+        except ImportProblem as exc:
+            QMessageBox.warning(self, "恢复未完成", str(exc))
+        finally:
+            if checked is not None:
+                checked.lock()
+
+    def refresh_accounts(self):
+        fill(self.accounts, [(e.record.name, e.record.url, e.record.username, e.record.password_status,
+                              "待核对" if e.needs_review else "已核对", "\n".join(e.sources)) for e in self.store.entries.values()])
+        if isinstance(self.store, VaultStore) and not self.store.locked:
+            self.vault_label.setText(f"已解锁：{self.store.path} · 修订 {self.store.revision}")
+
+    def view_entry(self, index, column):
+        if getattr(self.store, "locked", False):
+            return
+        entry = list(self.store.entries.values())[index]
+        dialog = QDialog(self)
+        dialog.setWindowTitle("账号详情")
+        dialog.resize(650, 440)
+        layout = QVBoxLayout(dialog)
+        details = table(["字段", "内容"])
+        reveal = QCheckBox("临时显示密码")
+        def refresh():
+            fill(details, [(LABELS[k], (entry.record.password if reveal.isChecked() else entry.record.password_status)
+                           if k == "password" else ("；".join(entry.record.tags) if k == "tags" else getattr(entry.record, k))) for k in FIELDS])
+        reveal.toggled.connect(refresh)
+        layout.addWidget(details)
+        layout.addWidget(reveal)
+        refresh()
+        dialog.exec()
+        details.clearContents()
+        dialog.deleteLater()
 
     def add_manual(self):
         dialog = ManualDialog(self)
         if dialog.exec() == QDialog.DialogCode.Accepted:
             self.start_review((dialog.row,), "手动录入")
+        for editor in dialog.inputs.values():
+            editor.clear()
+        dialog.row = None
+        dialog.deleteLater()
 
     def choose_file(self):
         path, _ = QFileDialog.getOpenFileName(self, "选择虚构导入样本", "", "导入文件 (*.csv *.json)")
@@ -291,6 +500,7 @@ class MainWindow(QMainWindow):
         if self.worker and self.worker.isRunning():
             return
         self.import_source = self.source.currentText()
+        self.parse_epoch = self.epoch
         self.worker = Parser(path, self)
         self.worker.loaded.connect(self.loaded)
         self.worker.failed.connect(self.failed)
@@ -304,13 +514,20 @@ class MainWindow(QMainWindow):
         QMessageBox.warning(self, "导入未开始", message)
 
     def loaded(self, source):
+        if self.parse_epoch != self.epoch or getattr(self.store, "locked", False):
+            return
         try:
             if source.kind == "csv":
                 dialog = MappingDialog(source, self)
                 if dialog.exec() != QDialog.DialogCode.Accepted:
                     self.status.setText("已取消字段映射，会话数据未改变。")
+                    dialog.source = None
+                    dialog.deleteLater()
                     return
                 rows = dialog.rows
+                dialog.rows = None
+                dialog.source = None
+                dialog.deleteLater()
             else:
                 rows = candidates(source)
             self.start_review(rows, self.import_source)
@@ -324,18 +541,23 @@ class MainWindow(QMainWindow):
         review = self.store.begin(rows, source)
         dialog = ReviewDialog(review, self)
         if dialog.exec() == QDialog.DialogCode.Accepted:
-            self.status.setText("已应用到本次会话。" + review.result.summary())
-            fill(self.accounts, [(e.record.name, e.record.url, e.record.username, e.record.password_status,
-                                  "待核对" if e.needs_review else "已核对", "\n".join(e.sources)) for e in self.store.entries.values()])
+            self.status.setText(("已加密保存。" if isinstance(self.store, VaultStore) else "已应用到本次会话。") + review.result.summary())
+            self.refresh_accounts()
         else:
             self.status.setText("已取消整个批次，会话数据未改变。")
+        dialog.preview.clearContents()
+        dialog.details.clearContents()
+        review.cancel()
+        dialog.deleteLater()
 
     def closeEvent(self, event):
         if self.worker and self.worker.isRunning():
             self.status.setText("文件仍在解析，请完成后关闭。")
             event.ignore()
             return
-        if self.store.entries:
+        if isinstance(self.store, VaultStore):
+            self.store.lock()
+        elif self.store.entries:
             answer = QMessageBox.question(self, "退出演示原型", "退出后本次会话记录将全部清空，确认退出？",
                                           QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                                           QMessageBox.StandardButton.No)
