@@ -41,6 +41,7 @@ class Entry:
     sources: tuple[str, ...]
     history: tuple[Record, ...] = ()
     needs_review: bool = False
+    deleted_at: str | None = None
 
 
 def validate(index: int, values: dict) -> Candidate:

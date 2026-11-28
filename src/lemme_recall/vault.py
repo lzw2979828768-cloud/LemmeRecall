@@ -11,6 +11,8 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from uuid import UUID, uuid4
+from threading import RLock, Lock, Event
+from functools import wraps
 
 from argon2.low_level import Type, hash_secret_raw
 from cryptography.exceptions import InvalidTag
@@ -36,8 +38,8 @@ def _derive(password, salt):
                            memory_cost=65536, parallelism=1, hash_len=32, type=Type.ID, version=19)
 
 
-def _header(password):
-    salt, nonce, key = os.urandom(16), os.urandom(12), os.urandom(32)
+def _header(password, key=None):
+    salt, nonce, key = os.urandom(16), os.urandom(12), key if key is not None else os.urandom(32)
     prefix = MAGIC + salt
     wrapped = AESGCM(_derive(password, salt)).encrypt(nonce, key, prefix)
     return prefix + nonce + wrapped, key
@@ -68,7 +70,7 @@ def _decode(blob, password=None, key=None):
 
 
 def _validate_state(state):
-    if not isinstance(state, dict) or type(state.get("schema_version")) is not int or state["schema_version"] != 1:
+    if not isinstance(state, dict) or type(state.get("schema_version")) is not int or state["schema_version"] not in (1, 2):
         raise ValueError()
     UUID(state["vault_id"])
     if type(state["revision"]) is not int or state["revision"] < 0:
@@ -83,6 +85,10 @@ def _validate_state(state):
         if e["entry_id"] in seen or type(e["needs_review"]) is not bool:
             raise ValueError()
         seen.add(e["entry_id"])
+        deleted = e.get("deleted_at")
+        if deleted is not None:
+            if state["schema_version"] < 2 or not isinstance(deleted, str) or datetime.fromisoformat(deleted).tzinfo is None:
+                raise ValueError()
         if not isinstance(e["sources"], list) or any(not isinstance(s, str) for s in e["sources"]):
             raise ValueError()
         if not isinstance(e["history"], list):
@@ -95,7 +101,15 @@ def _validate_state(state):
 def _entries(state):
     return {e["entry_id"]: Entry(e["entry_id"], validate(1, e["record"]).record,
                                 tuple(e["sources"]), tuple(validate(1, r).record for r in e["history"]),
-                                e["needs_review"]) for e in state["entries"]}
+                                e["needs_review"], e.get("deleted_at")) for e in state["entries"]}
+
+
+def synchronized(method):
+    @wraps(method)
+    def wrapped(self, *args, **kwargs):
+        with self._mutex:
+            return method(self, *args, **kwargs)
+    return wrapped
 
 
 def _read(path):
@@ -140,6 +154,7 @@ class RestorePreview:
     state: dict
     base_revision: int
     fingerprint: bytes
+    session_id: str
 
 
 class VaultStore(MemoryStore):
@@ -147,8 +162,12 @@ class VaultStore(MemoryStore):
 
     def __init__(self, path, state, header, key, blob):
         super().__init__()
+        self._mutex = RLock()
+        self._state_gate = Lock()
+        self._lock_requested = Event()
         self.path = Path(path)
         self.vault_id = state["vault_id"]
+        self.session_id = str(uuid4())
         self._state = state
         self._header, self._key = header, key
         self._entries = _entries(state)
@@ -160,7 +179,7 @@ class VaultStore(MemoryStore):
     def create(cls, path, password):
         if len(password) < 12:
             raise ImportProblem("请设置至少 12 个字符的主密码，建议使用较长且独有的口令")
-        state = dict(schema_version=1, vault_id=str(uuid4()), revision=0, entries=[], batches=[])
+        state = dict(schema_version=2, vault_id=str(uuid4()), revision=0, entries=[], batches=[])
         header, key = _header(password)
         blob = _encode(state, header, key)
         try:
@@ -195,14 +214,21 @@ class VaultStore(MemoryStore):
         return type(self)(new_path, self._state, self._header, self._key, blob)
 
     def _check(self):
-        if self.locked:
+        if self.locked or self._lock_requested.is_set():
             raise ImportProblem("保险库已锁定，请重新解锁")
+
+    def request_lock(self):
+        # 不等待磁盘 I/O；阻止尚未进入原子提交临界段的工作。
+        with self._state_gate:
+            self._lock_requested.set()
 
     def begin(self, rows, source):
         self._check()
         return super().begin(rows, source)
 
+    @synchronized
     def lock(self):
+        self.request_lock()
         self.locked = True
         self._key = None
         self._state = None
@@ -223,6 +249,7 @@ class VaultStore(MemoryStore):
         _atomic_write(path, blob, create=True)
         return path
 
+    @synchronized
     def backup(self, directory=None):
         self._check()
         try:
@@ -231,46 +258,69 @@ class VaultStore(MemoryStore):
         except (OSError, Timeout):
             raise ImportProblem("备份失败：文件被占用或目标不可写；保险库未改变") from None
 
-    def _save(self, state):
+    @synchronized
+    def _save(self, state, *, header=None):
         self._check()
-        blob = _encode(state, self._header, self._key)
+        state = dict(state, schema_version=2)
+        next_header = self._header if header is None else header
+        blob = _encode(state, next_header, self._key)
         _decode(blob, key=self._key)  # 写入前认证解密及结构验证。
         entries = _entries(state)
         try:
             with FileLock(str(self.path) + ".lock", timeout=0):
                 old = self._disk()
+                with self._state_gate:
+                    self._check()
+                    # 此检查之后进入已确认的备份/替换临界段，锁定只遮蔽界面，等待其完成。
                 self._backup(old)  # 失败必须中止，不允许无保护覆盖。
                 _atomic_write(self.path, blob)
         except (OSError, Timeout):
             raise ImportProblem("保存失败：备份或写入未完成，原保险库保持不变") from None
         self._state, self._entries = state, entries
+        self._header = next_header
         self.revision = state["revision"]
         self._fingerprint = hashlib.sha256(blob).digest()
 
+    @synchronized
     def apply(self, entries, expected_revision, batch_id):
         self._check()
         if expected_revision != self.revision:
             raise ImportProblem("资料已变化，请重新核对")
         state = dict(self._state, revision=self.revision + 1,
-                     entries=[asdict(e) for e in entries.values()],
+                     entries=[asdict(e) for e in {**self.trash, **entries}.values()],
                      batches=self._state["batches"] + [batch_id])
         self._save(state)
 
+    @synchronized
     def inspect_backup(self, path, password):
         self._check()
         state, _, _ = _decode(_read(path), password=password)
         if state["vault_id"] != self.vault_id:
             raise ImportProblem("此备份属于其他保险库；请作为独立保险库打开")
-        return RestorePreview(state, self.revision, self._fingerprint)
+        return RestorePreview(state, self.revision, self._fingerprint, self.session_id)
 
+    @synchronized
     def restore(self, preview, *, confirmed=False):
         self._check()
         if not confirmed:
             raise ImportProblem("请先核对备份内容并确认恢复")
-        if preview.base_revision != self.revision or preview.fingerprint != self._fingerprint:
+        if preview.session_id != self.session_id or preview.base_revision != self.revision or preview.fingerprint != self._fingerprint:
             raise ImportProblem("资料已变化，请重新检查备份")
         if preview.state["vault_id"] != self.vault_id:
             raise ImportProblem("不能恢复其他保险库的备份")
         # 恢复内容但修订继续递增，当前主密码和密钥保持不变。
         state = dict(preview.state, revision=self.revision + 1)
         self._save(state)
+
+    @synchronized
+    def change_password(self, old_password, new_password, *, confirmed=False):
+        self._check()
+        if not confirmed:
+            raise ImportProblem("请确认修改主密码，旧备份仍需旧主密码")
+        if len(new_password) < 12:
+            raise ImportProblem("新主密码至少需要 12 个字符")
+        if old_password == new_password:
+            raise ImportProblem("新主密码不能与旧主密码相同")
+        _decode(self._disk(), password=old_password)
+        header, _ = _header(new_password, self._key)
+        self._save(dict(self._state, revision=self.revision + 1), header=header)

@@ -177,7 +177,7 @@ p.commit(confirmed=True)
 
 
 def test_bad_schema_and_future_version_rejected(store):
-    state = dict(store._state, schema_version=2)
+    state = dict(store._state, schema_version=99)
     store.path.write_bytes(vault._encode(state, store._header, store._key))
     with pytest.raises(ImportProblem):
         VaultStore.unlock(store.path, PASSWORD)

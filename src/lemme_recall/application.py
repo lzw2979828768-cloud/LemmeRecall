@@ -124,7 +124,11 @@ class MemoryStore:
 
     @property
     def entries(self):
-        return MappingProxyType(self._entries)
+        return MappingProxyType({k: e for k, e in self._entries.items() if e.deleted_at is None})
+
+    @property
+    def trash(self):
+        return MappingProxyType({k: e for k, e in self._entries.items() if e.deleted_at is not None})
 
     def begin(self, rows: tuple[Candidate, ...], source: str):
         return Review(self, rows, source)
@@ -132,8 +136,42 @@ class MemoryStore:
     def apply(self, entries, expected_revision, batch_id):
         if self.revision != expected_revision:
             raise ImportProblem("资料已变化，请重新核对")
-        self._entries = dict(entries)
+        self._entries = {**self.trash, **entries}
         self.revision += 1
+
+
+class TrashAction:
+    """删除和恢复均绑定原修订；不自动覆盖身份相同的其他账号。"""
+    def __init__(self, store, entry_id, *, restore=False):
+        self.store, self.entry_id, self.restore = store, entry_id, restore
+        self.revision = store.revision
+        self.done = False
+        self._check()
+
+    def _check(self):
+        if self.done or getattr(self.store, "locked", False) or self.store.revision != self.revision:
+            raise ImportProblem("操作已过期或保险库已锁定，请重新核对")
+        entries = self.store.trash if self.restore else self.store.entries
+        if self.entry_id not in entries:
+            raise ImportProblem("账号已变化，请重新选择")
+        return entries[self.entry_id]
+
+    def conflicts(self):
+        entry = self._check()
+        return assess(Candidate(1, entry.record), dict(self.store.entries)) if self.restore else None
+
+    def commit(self, *, confirmed=False, keep_independent=False):
+        old = self._check()
+        if not confirmed:
+            raise ImportProblem("请先确认删除或恢复")
+        assessment = self.conflicts()
+        if assessment and assessment.matches and not keep_independent:
+            raise ImportProblem("恢复账号与当前账号重复或冲突，请明确确认独立保留")
+        draft = dict(self.store.entries)
+        draft[self.entry_id] = replace(old, deleted_at=None if self.restore else datetime.now(timezone.utc).isoformat(),
+            needs_review=(old.needs_review or bool(assessment and assessment.matches)) if self.restore else old.needs_review)
+        self.store.apply(draft, self.revision, str(uuid4()))
+        self.done = True
 
 
 class Review:

@@ -69,7 +69,7 @@ def test_background_file_to_mapping_review_and_home(app, monkeypatch):
     root = Path(__file__).resolve().parents[1] / "示例" / "导入样本"
     window = MainWindow()
     window.demo.setChecked(True)
-    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *a: (str(root / "01_基础账号_虚构.csv"), ""))
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *a, **kw: (str(root / "01_基础账号_虚构.csv"), ""))
     monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
 
     def map_exec(dialog):
@@ -100,8 +100,8 @@ def test_vault_ui_create_save_reopen_backup_restore(app, monkeypatch, tmp_path):
     from lemme_recall.vault import VaultStore
     path = tmp_path / "保险库.lmr"
     password = "DEMO_UI_MASTER_2026"
-    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a: (str(path), ""))
-    monkeypatch.setattr(QInputDialog, "getText", lambda *a: (password, True))
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a, **kw: (str(path), ""))
+    monkeypatch.setattr(QInputDialog, "getText", lambda *a, **kw: (password, True))
     monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
     window = MainWindow()
     window.create_vault()
@@ -118,21 +118,21 @@ def test_vault_ui_create_save_reopen_backup_restore(app, monkeypatch, tmp_path):
     assert "已加密保存" in window.status.text()
     window.close()
     reopened = MainWindow()
-    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *a: (str(path), ""))
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *a, **kw: (str(path), ""))
     reopened.open_vault()
     assert reopened.accounts.rowCount() == 1
-    monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *a: str(tmp_path / "手动备份"))
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *a, **kw: str(tmp_path / "手动备份"))
     reopened.backup_vault()
     backup = next((tmp_path / "手动备份").glob("*.lmr"))
     reopened.start_review((validate(1, dict(name="第二条", url="https://other.example", username="demo", password="DEMO_UI_2")),), "test")
     assert reopened.accounts.rowCount() == 2
-    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *a: (str(backup), ""))
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *a, **kw: (str(backup), ""))
     reopened.restore_vault()
     assert reopened.accounts.rowCount() == 1
     reopened.lock_vault()
     assert reopened.accounts.rowCount() == 0 and not reopened.manual.isEnabled()
     target = tmp_path / "恢复新库.lmr"
-    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a: (str(target), ""))
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a, **kw: (str(target), ""))
     reopened.restore_vault()
     assert reopened.accounts.rowCount() == 1 and target.exists()
     reopened.close()
