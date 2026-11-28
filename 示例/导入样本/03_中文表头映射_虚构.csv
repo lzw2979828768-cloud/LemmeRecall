@@ -1,0 +1,3 @@
+﻿名称,地址,账号,口令,备注,分类,忽略列
+映射演示,https://mapping.example,demo_mapping, DEMO_ONLY_MAPPING ,"中文,逗号
+换行",学习|工具,此列不导入

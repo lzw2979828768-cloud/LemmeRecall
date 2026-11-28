@@ -1,0 +1,4 @@
+﻿name,url,username,password,notes,tags
+演示学习社区,https://study.example/login,demo_user,DEMO_ONLY_OLD,虚构示例,学习
+演示工具,https://tools.example,demo_tools, DEMO_ONLY_SPACES ,"包含逗号,和换行
+第二行",工具

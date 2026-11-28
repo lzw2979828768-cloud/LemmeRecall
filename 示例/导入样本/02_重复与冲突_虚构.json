@@ -1,0 +1,76 @@
+{
+  "format_version": 1,
+  "entries": [
+    {
+      "name": "演示学习社区",
+      "url": "https://study.example/login",
+      "username": "demo_user",
+      "password": "DEMO_ONLY_OLD",
+      "notes": "虚构示例",
+      "tags": [
+        "学习"
+      ]
+    },
+    {
+      "name": "演示学习社区",
+      "url": "https://study.example/login",
+      "username": "demo_user",
+      "password": "DEMO_ONLY_CHANGED",
+      "notes": "虚构示例",
+      "tags": [
+        "学习"
+      ]
+    },
+    {
+      "name": "演示学习社区",
+      "url": "https://study.example/login",
+      "username": "demo_second",
+      "password": "DEMO_ONLY_OLD",
+      "notes": "虚构示例",
+      "tags": [
+        "学习"
+      ]
+    },
+    {
+      "name": "演示学习社区",
+      "url": "https://study.example/login",
+      "username": "",
+      "password": null,
+      "notes": "虚构示例",
+      "tags": [
+        "学习"
+      ]
+    },
+    {
+      "name": "",
+      "url": "",
+      "password": "DEMO_ONLY_INVALID"
+    },
+    {
+      "name": "演示工具",
+      "url": "https://tools.example",
+      "username": "demo_tools",
+      "password": " DEMO_ONLY_SPACES ",
+      "notes": "不同备注",
+      "tags": [
+        "工具"
+      ]
+    },
+    {
+      "name": "演示新网站",
+      "url": "https://new.example",
+      "username": "demo_new",
+      "password": "DEMO_ONLY_NEW_SITE",
+      "notes": "",
+      "tags": []
+    },
+    {
+      "name": "演示新网站",
+      "url": "https://new.example",
+      "username": "demo_new",
+      "password": "DEMO_ONLY_NEW_SITE",
+      "notes": "",
+      "tags": []
+    }
+  ]
+}
