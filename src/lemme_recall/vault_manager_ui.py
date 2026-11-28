@@ -4,7 +4,7 @@ from PySide6.QtCore import QFile, Qt
 from PySide6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QFormLayout, QLineEdit,
     QPushButton, QLabel, QFileDialog, QInputDialog, QMessageBox,
-    QAbstractItemView, QHeaderView,
+    QAbstractItemView, QHeaderView, QCheckBox,
 )
 from .domain import ImportProblem
 from .shell import label, button
@@ -62,6 +62,41 @@ class CreateVaultDialog(QDialog):
             self.error.setText('两次主密码不一致')
         else:
             self.accept()
+
+
+class DeleteVaultDialog(QDialog):
+    def __init__(self, path, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle('删除保险库')
+        self.resize(620, 300)
+        self.directories = []
+        layout = QVBoxLayout(self)
+        info = label(f'将所选保险库移入系统回收站：\n{path}')
+        info.setWordWrap(True)
+        layout.addWidget(info)
+        self.with_backups = QCheckBox('同步删除属于此保险库的备份')
+        layout.addWidget(self.with_backups)
+        hint = label('核对自动备份和已登记的手动备份。以前另存的备份可补选目录；不会删除其他保险库或无法识别的文件。', 'muted')
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+        layout.addWidget(button('补选其他备份目录', 'folder', self.add_directory))
+        self.directory_label = label('', 'muted')
+        self.directory_label.setWordWrap(True)
+        layout.addWidget(self.directory_label)
+        actions = QHBoxLayout()
+        actions.addWidget(button('取消', 'arrow', self.reject))
+        confirm = button('删除文件', 'trash', self.accept, 'primary')
+        self.with_backups.toggled.connect(lambda checked: confirm.setText('核对备份并继续' if checked else '删除文件'))
+        actions.addWidget(confirm)
+        layout.addLayout(actions)
+
+    def add_directory(self):
+        directory = QFileDialog.getExistingDirectory(self, '选择备份目录', '',
+            options=QFileDialog.Option.DontUseNativeDialog)
+        if directory and directory not in self.directories:
+            self.directories.append(directory)
+            self.with_backups.setChecked(True)
+            self.directory_label.setText('补选目录：' + '；'.join(self.directories))
 
 
 class VaultManagerDialog(QDialog):
@@ -204,20 +239,40 @@ class VaultManagerDialog(QDialog):
         path = self.selected()
         if not path:
             return
-        answer = QMessageBox.question(self, '删除保险库文件',
-            f'将以下文件移入系统回收站：\n{path}\n\n该库会关闭，备份仍保留。确认删除？',
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
-        if answer != QMessageBox.StandardButton.Yes:
+        dialog = DeleteVaultDialog(path, self)
+        accepted = dialog.exec() == QDialog.DialogCode.Accepted
+        with_backups, directories = dialog.with_backups.isChecked(), tuple(dialog.directories)
+        dialog.deleteLater()
+        if not accepted:
             return
         if self.owner._jobs:
             self.notice.setText('当前操作仍在进行，请完成后再删除。')
             return
         active = getattr(self.owner.store, 'path', None)
-        if active and self.catalog.key(active) == path:
-            self.owner.lock_vault()
+        plan = None
         try:
-            self.catalog.delete_file(path, QFile.moveToTrash)
+            if with_backups:
+                from .ui import run_job
+                from .vault import VaultStore
+                excluded = tuple(self.catalog.entries())
+                if active and self.catalog.key(active) == path and not self.owner._locked_view:
+                    plan = run_job(self, lambda: self.owner.store.deletion_plan(directories, excluded), '正在核对备份归属……')
+                else:
+                    password, ok = QInputDialog.getText(self, '验证备份归属', '所选保险库的主密码：', QLineEdit.EchoMode.Password)
+                    if not ok:
+                        return
+                    plan = run_job(self, lambda: VaultStore.inspect_deletion(path, password, directories, excluded), '正在核对备份归属……')
+                message = (f'将删除所选保险库和 {len(plan.backups)} 份对应备份，均移入系统回收站。'
+                           f'\n另有 {plan.unrecognized} 个其他库或无法识别的文件会保留。确认删除？')
+                if QMessageBox.question(self, '确认删除范围', message,
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                    QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+                    return
+            if active and self.catalog.key(active) == path:
+                self.owner.lock_vault()
+            self.catalog.delete_file(path, QFile.moveToTrash, plan=plan)
             self.refresh()
-            self.notice.setText('已移入系统回收站，备份仍保留。')
+            self.notice.setText(f'保险库及 {len(plan.backups)} 份备份已移入系统回收站。' if plan else '已移入系统回收站，备份仍保留。')
         except ImportProblem as exc:
+            self.refresh()
             QMessageBox.warning(self, '删除未完成', str(exc))

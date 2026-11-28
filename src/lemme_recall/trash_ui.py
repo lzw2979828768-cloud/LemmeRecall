@@ -1,3 +1,4 @@
+from datetime import datetime
 from PySide6.QtWidgets import QDialog, QLabel, QMessageBox, QPushButton, QVBoxLayout
 from .application import TrashAction
 from .domain import ImportProblem
@@ -8,10 +9,10 @@ class TrashDialog(QDialog):
         super().__init__(parent)
         from .ui import table
         self.store = store
-        self.setWindowTitle("回收站 · 删除的账号仍加密保留")
+        self.setWindowTitle("回收站 · 最近 30 条")
         self.resize(800, 480)
         layout = QVBoxLayout(self)
-        layout.addWidget(QLabel("选择账号恢复；重复或冲突时需明确确认独立保留。当前不提供永久删除。"))
+        layout.addWidget(QLabel("只保留最近删除的 30 条账号，超出的最早记录自动清除。旧备份不受影响。"))
         self.rows = table(["名称", "网址", "用户名", "删除时间（UTC）"])
         layout.addWidget(self.rows)
         self.restore_button = QPushButton("恢复所选账号")
@@ -21,9 +22,10 @@ class TrashDialog(QDialog):
 
     def reload(self):
         from .ui import fill
-        self.ids = list(self.store.trash)
+        entries = sorted(self.store.trash.values(), key=lambda e: datetime.fromisoformat(e.deleted_at), reverse=True)
+        self.ids = [e.entry_id for e in entries]
         fill(self.rows, [(e.record.name, e.record.url, e.record.username, e.deleted_at)
-                         for e in self.store.trash.values()])
+                         for e in entries])
         self.rows.setCurrentCell(-1, -1)
 
     def restore_selected(self):

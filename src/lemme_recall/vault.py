@@ -19,7 +19,7 @@ from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from filelock import FileLock, Timeout
 
-from .application import MemoryStore
+from .application import MemoryStore, trim_trash, TRASH_LIMIT
 from .domain import Entry, ImportProblem, validate
 
 MAGIC = b"LMR\x00\x01\x00\x00\x00"
@@ -157,6 +157,14 @@ class RestorePreview:
     session_id: str
 
 
+@dataclass(frozen=True)
+class DeletionPlan:
+    path: str
+    fingerprint: str
+    backups: tuple[tuple[str, str], ...]
+    unrecognized: int
+
+
 class VaultStore(MemoryStore):
     persistent = True
 
@@ -189,16 +197,21 @@ class VaultStore(MemoryStore):
         return cls(path, state, header, key, blob)
 
     @classmethod
-    def unlock(cls, path, password):
+    def unlock(cls, path, password, *, enforce_trash_limit=True):
         blob = _read(path)
         state, header, key = _decode(blob, password=password)
-        return cls(path, state, header, key, blob)
+        store = cls(path, state, header, key, blob)
+        if enforce_trash_limit and len(store.trash) > TRASH_LIMIT:
+            store.apply(dict(store.entries), store.revision, str(uuid4()))
+        return store
 
     @classmethod
     def recover(cls, backup_path, password, new_path):
         """原库丢失／损坏时，将已验证的备份恢复到全新路径，永不覆盖。"""
         blob = _read(backup_path)
         state, header, key = _decode(blob, password=password)
+        state = dict(state, entries=[asdict(e) for e in trim_trash(_entries(state)).values()])
+        blob = _encode(state, header, key)
         try:
             _atomic_write(new_path, blob, create=True)
         except OSError:
@@ -207,11 +220,13 @@ class VaultStore(MemoryStore):
 
     def recover_to(self, new_path):
         blob = self._disk()  # 确认后仍必须与刚刚检查的备份字节一致。
+        state = dict(self._state, entries=[asdict(e) for e in trim_trash(self._entries).values()])
+        blob = _encode(state, self._header, self._key)
         try:
             _atomic_write(new_path, blob, create=True)
         except OSError:
             raise ImportProblem("恢复失败：新文件已存在或不可写；原文件未覆盖") from None
-        return type(self)(new_path, self._state, self._header, self._key, blob)
+        return type(self)(new_path, state, self._header, self._key, blob)
 
     def _check(self):
         if self.locked or self._lock_requested.is_set():
@@ -243,11 +258,65 @@ class VaultStore(MemoryStore):
         return blob
 
     def _backup(self, blob, directory=None):
+        manual = directory is not None
         directory = Path(directory) if directory else self.path.parent / "备份"
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
         path = directory / f"备份_{stamp}_{uuid4()}.lmr"
         _atomic_write(path, blob, create=True)
+        if manual:
+            manifest = Path(str(self.path) + '.backups.json')
+            paths = self._registered_backups(self.path)
+            paths.add(str(path.resolve()))
+            _atomic_write(manifest, json.dumps(sorted(paths), ensure_ascii=False).encode('utf-8'))
         return path
+
+    @staticmethod
+    def _registered_backups(path):
+        manifest = Path(str(path) + '.backups.json')
+        if not manifest.exists():
+            return set()
+        try:
+            values = json.loads(manifest.read_text(encoding='utf-8'))
+            if not isinstance(values, list) or not all(isinstance(p, str) and Path(p).is_absolute() for p in values):
+                raise ValueError()
+            return set(values)
+        except (OSError, ValueError):
+            raise ImportProblem('备份位置登记文件无法读取，请检查保险库旁的 .backups.json 文件') from None
+
+    @classmethod
+    def inspect_deletion(cls, path, password, extra_directories=(), excluded=()):
+        blob = _read(path)
+        state, _, key = _decode(blob, password=password)
+        return cls._deletion_plan(path, blob, state['vault_id'], key, extra_directories, excluded)
+
+    @synchronized
+    def deletion_plan(self, extra_directories=(), excluded=()):
+        return self._deletion_plan(self.path, self._disk(), self.vault_id, self._key, extra_directories, excluded)
+
+    @classmethod
+    def _deletion_plan(cls, path, blob, vault_id, key, extra_directories, excluded):
+        target = str(Path(path).resolve())
+        candidates = cls._registered_backups(path)
+        try:
+            for directory in (Path(path).parent / '备份', *map(Path, extra_directories)):
+                candidates.update(str(p.resolve()) for p in directory.glob('*.lmr'))
+        except OSError:
+            raise ImportProblem('无法读取备份目录，请检查权限') from None
+        blocked = {str(Path(p).resolve()) for p in excluded} | {target}
+        backups, unrecognized = [], 0
+        for candidate in sorted(candidates - blocked):
+            if not Path(candidate).exists():
+                continue
+            try:
+                data = _read(candidate)
+                state, _, _ = _decode(data, key=key)
+                if state['vault_id'] != vault_id:
+                    unrecognized += 1
+                    continue
+                backups.append((candidate, hashlib.sha256(data).hexdigest()))
+            except ImportProblem:
+                unrecognized += 1
+        return DeletionPlan(target, hashlib.sha256(blob).hexdigest(), tuple(backups), unrecognized)
 
     @synchronized
     def backup(self, directory=None):
@@ -261,7 +330,8 @@ class VaultStore(MemoryStore):
     @synchronized
     def _save(self, state, *, header=None):
         self._check()
-        state = dict(state, schema_version=2)
+        state = dict(state, schema_version=2,
+                     entries=[asdict(e) for e in trim_trash(_entries(state)).values()])
         next_header = self._header if header is None else header
         blob = _encode(state, next_header, self._key)
         _decode(blob, key=self._key)  # 写入前认证解密及结构验证。

@@ -503,7 +503,7 @@ class MainWindow(QMainWindow):
             return
         try:
             action = TrashAction(self.store, self.visible_ids[row])
-            if QMessageBox.question(self, "移入回收站", "确认将所选账号移入回收站？可在回收站恢复，旧备份仍保留原数据。",
+            if QMessageBox.question(self, "移入回收站", "确认移入回收站？只保留最近 30 条，超出的最早记录将自动清除；旧备份不受影响。",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
                 return
             if isinstance(self.store, VaultStore):
@@ -596,7 +596,7 @@ class MainWindow(QMainWindow):
             return
         checked = None
         try:
-            checked = run_job(self, lambda: VaultStore.unlock(path, password), "正在检查备份……")
+            checked = run_job(self, lambda: VaultStore.unlock(path, password, enforce_trash_limit=False), "正在检查备份……")
             if QMessageBox.question(self, "恢复到新文件", f"备份有 {len(checked.entries)} 条账号。将恢复到新文件，保留原库和备份，主密码沿用备份。继续？",
                                     QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                                     QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:

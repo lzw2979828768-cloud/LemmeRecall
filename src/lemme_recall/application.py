@@ -117,6 +117,17 @@ class Result:
                 f"跳过 {self.skipped}，未导入 {self.excluded}。实际变更 {self.changed_entries} 个条目。")
 
 
+TRASH_LIMIT = 30
+
+
+def trim_trash(entries):
+    """按删除时间保留最近 30 条；连同淘汰条目的历史一起移除。"""
+    deleted = [(datetime.fromisoformat(e.deleted_at), i, key)
+               for i, (key, e) in enumerate(entries.items()) if e.deleted_at is not None]
+    keep = {key for _, _, key in sorted(deleted, reverse=True)[:TRASH_LIMIT]}
+    return {key: e for key, e in entries.items() if e.deleted_at is None or key in keep}
+
+
 class MemoryStore:
     def __init__(self):
         self._entries = {}
@@ -136,7 +147,7 @@ class MemoryStore:
     def apply(self, entries, expected_revision, batch_id):
         if self.revision != expected_revision:
             raise ImportProblem("资料已变化，请重新核对")
-        self._entries = {**self.trash, **entries}
+        self._entries = trim_trash({**self.trash, **entries})
         self.revision += 1
 
 

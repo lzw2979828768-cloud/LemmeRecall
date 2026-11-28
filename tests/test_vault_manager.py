@@ -126,9 +126,46 @@ def test_manager_create_search_rename_switch_and_delete(app, tmp_path, monkeypat
         Path(p).rename(tmp_path / '模拟回收站.lmr')
         return True
     monkeypatch.setattr(vault_manager_ui.QFile, 'moveToTrash', fake_trash)
+    def delete_exec(dialog):
+        return QDialog.DialogCode.Accepted
+    monkeypatch.setattr(vault_manager_ui.DeleteVaultDialog, 'exec', delete_exec)
     manager.delete()
     assert window.store.locked and moved == [catalog.key(first.path)]
     assert not first.path.exists() and second.path.exists()
     assert not window.detail_fields['password'].text()
+    manager.close()
+    window.close()
+
+@pytest.mark.parametrize('confirm', [True, False])
+def test_manager_optional_backup_cleanup_and_cancel(app, tmp_path, monkeypatch, confirm):
+    from lemme_recall import vault_manager_ui
+    catalog = VaultCatalog(tmp_path / 'catalog')
+    window = MainWindow(catalog=catalog)
+    store = VaultStore.create(tmp_path / 'main.lmr', 'DEMO_SYNC_MASTER')
+    window.use_vault(store)
+    backup = store.backup(tmp_path / 'manual')
+    foreign = VaultStore.create(tmp_path / 'foreign.lmr', 'DEMO_SYNC_MASTER')
+    foreign_backup = foreign.backup(tmp_path / '备份')
+    manager = VaultManagerDialog(window)
+    def delete_exec(dialog):
+        dialog.with_backups.setChecked(True)
+        return QDialog.DialogCode.Accepted
+    monkeypatch.setattr(vault_manager_ui.DeleteVaultDialog, 'exec', delete_exec)
+    monkeypatch.setattr(QMessageBox, 'question', lambda *a, **k:
+        QMessageBox.StandardButton.Yes if confirm else QMessageBox.StandardButton.No)
+    moved = []
+    def trash(path):
+        target = tmp_path / ('trashed-' + str(len(moved)))
+        Path(path).rename(target)
+        moved.append(path)
+        return True
+    monkeypatch.setattr(vault_manager_ui.QFile, 'moveToTrash', trash)
+    manager.delete()
+    if confirm:
+        assert set(moved) == {str(backup.resolve()), str(store.path.resolve())}
+        assert window.store.locked and not store.path.exists()
+    else:
+        assert not moved and not window.store.locked and store.path.exists()
+    assert foreign_backup.exists()
     manager.close()
     window.close()

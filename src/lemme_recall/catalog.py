@@ -2,6 +2,8 @@
 import json
 import os
 import tempfile
+import hashlib
+from contextlib import ExitStack
 from pathlib import Path
 from uuid import uuid4
 from filelock import FileLock
@@ -79,17 +81,34 @@ class VaultCatalog:
     def remove(self, path):
         self._update(lambda data: data.pop(self.key(path), None))
 
-    def delete_file(self, path, trash):
-        """只移动明确选中的文件；不递归删除目录或备份。"""
+    def delete_file(self, path, trash, plan=None):
+        """按核对过的文件清单移动；失败时保留主库，明确报告部分完成。"""
         key = self.key(path)
         if key not in self.entries():
             raise ImportProblem('保险库不在当前列表中，请刷新后重试')
         try:
-            with FileLock(key + '.lock', timeout=0):
+            with ExitStack() as stack:
+                stack.enter_context(FileLock(key + '.lock', timeout=0))
                 if not Path(key).is_file():
                     raise ImportProblem('文件已不存在，可使用“从列表移除”清理记录')
+                if plan is not None:
+                    if plan.path != key:
+                        raise ImportProblem('删除清单不属于所选保险库')
+                    registered = set(self.entries()) - {key}
+                    for backup, _ in plan.backups:
+                        if backup in registered or backup == key:
+                            raise ImportProblem('备份已登记为独立保险库，请重新核对')
+                        stack.enter_context(FileLock(backup + '.lock', timeout=0))
+                    for filename, digest in ((key, plan.fingerprint), *plan.backups):
+                        if hashlib.sha256(Path(filename).read_bytes()).hexdigest() != digest:
+                            raise ImportProblem('文件已变化，请重新核对删除范围；未删除任何文件')
+                    moved = 0
+                    for backup, _ in plan.backups:
+                        if not trash(backup):
+                            raise ImportProblem(f'已移入系统回收站 {moved} 份备份；后续备份删除失败，主库保留。请刷新后重试')
+                        moved += 1
                 if not trash(key):
-                    raise ImportProblem('无法移入系统回收站，文件未删除；请检查文件权限或占用情况')
+                    raise ImportProblem('无法移入系统回收站，主库未删除；如选择了同步删除，部分备份可能已移入回收站')
                 self.remove(key)
         except (OSError, TimeoutError) as exc:
             raise ImportProblem('删除未完成，文件可能正被其他程序使用；请刷新列表核实') from exc

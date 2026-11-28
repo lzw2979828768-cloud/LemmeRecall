@@ -255,7 +255,7 @@ def refresh_navigation(w):
     current = w.navigation.currentItem()
     category = current.data(Qt.ItemDataRole.UserRole) if current else None
     tags = sorted({tag for e in w.store.entries.values() for tag in e.record.tags}) if not w._locked_view else []
-    choices = [("全部账号", None), ("未分类", "")] + [(tag, tag) for tag in tags]
+    choices = [("全部账号", None), ("默认分组", "")] + [(tag, tag) for tag in tags]
     w.navigation.blockSignals(True)
     w.navigation.clear()
     for title, value in choices:
@@ -284,7 +284,7 @@ def show_details(w):
     w.detail_fields["password"].setEchoMode(QLineEdit.EchoMode.Password)
     w.reveal.setEnabled(bool(entry and entry.record.password))
     w.detail_title.setText((entry.record.name or "未命名账号") if entry else ("已锁定" if w._locked_view else "选择一个账号"))
-    w.detail_tags.setText(("  /  ".join(entry.record.tags) or "未分类") if entry else "在左侧查找，或添加你的第一个账号")
+    w.detail_tags.setText(("  /  ".join(entry.record.tags) or "默认分组") if entry else "在左侧查找，或添加你的第一个账号")
     for key, field in w.detail_fields.items():
         field.setText((getattr(entry.record, key) or "") if entry else "")
     w.detail_notes.setText((entry.record.notes or "暂无备注") if entry else "")

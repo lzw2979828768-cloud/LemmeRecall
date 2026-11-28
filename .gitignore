@@ -22,6 +22,7 @@ dist/
 # 真实保险库及运行资料
 *.lmr
 *.lmr.lock
+*.lmr.backups.json
 *.db
 *.sqlite
 *.sqlite3
