@@ -336,6 +336,8 @@ class MainWindow(QMainWindow):
         self.set_actions()
 
     def set_actions(self):
+        from .shell import refresh_vault_identity
+        refresh_vault_identity(self)
         busy = bool(self._jobs or (self.worker and self.worker.isRunning()))
         unlocked = not getattr(self.store, "locked", False) and not self._locked_view
         enabled = not busy and unlocked

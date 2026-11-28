@@ -131,7 +131,9 @@ def build_shell(w):
     title = QVBoxLayout()
     w.page_title = label("全部账号", "pageTitle")
     title.addWidget(w.page_title)
-    title.addWidget(label("让每一个账号，都有自己的位置。", "muted"))
+    w.vault_heading = label("体验模式 · 未打开保险库", "section")
+    w.vault_heading.setWordWrap(True)
+    title.addWidget(w.vault_heading)
     header.addLayout(title)
     header.addStretch()
     w.file = button(" 导入", "import", w.choose_file)
@@ -264,6 +266,16 @@ def refresh_navigation(w):
     w.navigation.setCurrentRow(index)
     w.page_title.setText(choices[index][0])
     w.navigation.blockSignals(False)
+
+
+def refresh_vault_identity(w):
+    if getattr(w.store, "persistent", False):
+        state = "已锁定" if w._locked_view or w.store.locked else "已解锁"
+        w.vault_heading.setText(f"当前保险库：{w.current_vault_name} · {state}")
+        w.vault_heading.setToolTip(str(w.store.path))
+    else:
+        w.vault_heading.setText("体验模式 · 未打开保险库")
+        w.vault_heading.setToolTip("体验内容仅保留到退出；打开保险库后可持久保存。")
 
 
 def show_details(w):
