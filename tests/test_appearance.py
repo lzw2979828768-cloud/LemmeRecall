@@ -82,3 +82,71 @@ def test_empty_search_recovers_and_password_action_resets(app):
     from lemme_recall.application import MemoryStore
     window.store = MemoryStore()
     window.close()
+
+
+@pytest.mark.parametrize("text", ["新增账号", "打开 / 解锁", "一键新增剩余记录（不覆盖已有）"])
+def test_button_foreground_is_not_clipped_at_preferred_size(app, text):
+    from lemme_recall.appearance import STYLE, icon
+    button = Button(text)
+    button.setObjectName("primary")
+    button.setStyleSheet(STYLE)
+    button.setIcon(icon("plus", "#ffffff"))
+    button.resize(button.sizeHint())
+    button.show()
+    button.clearFocus()
+    set_reduced_motion(True)
+    QTest.qWait(20)
+
+    def white_pixels():
+        image = button.grab().toImage()
+        inset = int(6 * image.devicePixelRatio())  # Exclude the independent keyboard focus ring.
+        return sum(image.pixelColor(x, y).red() > 240 and
+                   image.pixelColor(x, y).green() > 240 and
+                   image.pixelColor(x, y).blue() > 240
+                   for y in range(inset, image.height()-inset) for x in range(inset, image.width()-inset))
+
+    compact = white_pixels()
+    button.resize(button.width() + 80, button.height())
+    QTest.qWait(20)
+    assert compact > 0
+    assert compact == white_pixels(), "Widening a button must not reveal previously clipped text"
+    button.close()
+
+
+def test_rounded_menu_preserves_keyboard_actions_and_transparent_corners(app):
+    from lemme_recall.appearance import RoundedMenu
+    from PySide6.QtCore import QPoint
+    menu = RoundedMenu()
+    disabled = menu.addAction("不可用")
+    disabled.setEnabled(False)
+    action = menu.addAction("重命名")
+    triggered = []
+    action.triggered.connect(lambda: triggered.append(True))
+    menu.popup(QPoint(20, 20))
+    QTest.qWait(20)
+    assert menu.grab().toImage().pixelColor(0, 0).alpha() == 0
+    menu.setActiveAction(action)
+    QTest.keyClick(menu, Qt.Key.Key_Return)
+    assert triggered == [True]
+    assert not menu.isVisible()
+    menu.popup(QPoint(20, 20))
+    QTest.keyClick(menu, Qt.Key.Key_Escape)
+    assert triggered == [True]
+    assert not menu.isVisible()
+
+
+def test_navigation_focus_keeps_rounded_corners_and_keyboard_selection(app):
+    window = MainWindow()
+    window.show()
+    navigation = window.navigation
+    navigation.setFocus()
+    navigation.setCurrentRow(0)
+    QTest.keyClick(navigation, Qt.Key.Key_Down)
+    assert navigation.currentRow() == 1
+    QTest.qWait(20)
+    rect = navigation.visualItemRect(navigation.currentItem())
+    image = navigation.viewport().grab().toImage()
+    dpr = image.devicePixelRatio()
+    corner = image.pixelColor(int((rect.left()+1)*dpr), int((rect.top()+2)*dpr))
+    assert corner.name().lower() not in ("#3567ce", "#e8f0ff")
+    window.close()

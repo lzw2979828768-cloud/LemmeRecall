@@ -6,7 +6,7 @@ from PySide6.QtWidgets import (
     QPushButton, QLabel, QFileDialog, QInputDialog, QMessageBox,
     QAbstractItemView, QHeaderView, QCheckBox, QMenu,
 )
-from .appearance import Button as QPushButton, DesignDialog as QDialog, mark_invalid
+from .appearance import Button as QPushButton, DesignDialog as QDialog, mark_invalid, RoundedMenu
 
 from .domain import ImportProblem
 from .shell import label, button
@@ -160,7 +160,7 @@ class VaultManagerDialog(QDialog):
         self.delete_button = button('删除文件', 'trash', self.delete)
         self.forget_button = button('从列表移除', 'more', self.forget)
         actions.addWidget(self.open_button)
-        self.more_menu = QMenu(self)
+        self.more_menu = RoundedMenu(self)
         self.more_actions = []
         for widget, callback in ((self.rename_button, self.rename), (self.delete_button, self.delete), (self.forget_button, self.forget)):
             widget.setParent(self)

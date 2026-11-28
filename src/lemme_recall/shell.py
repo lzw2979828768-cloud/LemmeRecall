@@ -1,5 +1,5 @@
 """简洁的原生三栏界面，低频操作集中到设置。"""
-from PySide6.QtCore import Qt, QRectF, QVariantAnimation, QEasingCurve
+from PySide6.QtCore import Qt, QRectF, QSize, QVariantAnimation, QEasingCurve
 from PySide6.QtGui import QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import (
     QWidget, QFrame, QLabel, QPushButton, QVBoxLayout, QHBoxLayout,
@@ -29,6 +29,38 @@ def button(text, glyph, callback, role=None):
         widget.setFixedSize(36, 36)
     widget.clicked.connect(callback)
     return widget
+
+
+class NavigationDelegate(QStyledItemDelegate):
+    """Draw one rounded focus outline instead of the native text-only rectangle."""
+    def sizeHint(self, option, index):
+        return QSize(156, 40)
+
+    def paint(self, painter, option, index):
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        rect = QRectF(option.rect).adjusted(1, 2, -1, -2)
+        selected = bool(option.state & QStyle.StateFlag.State_Selected)
+        hovered = bool(option.state & QStyle.StateFlag.State_MouseOver)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(COLORS["selection"] if selected else COLORS["hover"] if hovered else "transparent"))
+        painter.drawRoundedRect(rect, RADIUS["row"], RADIUS["row"])
+        if selected:
+            painter.setBrush(QColor(COLORS["accent"]))
+            painter.drawRoundedRect(QRectF(rect.left()+1, rect.top()+8, 3, rect.height()-16), 1.5, 1.5)
+        if option.state & QStyle.StateFlag.State_HasFocus:
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.setPen(QPen(QColor(COLORS["accent"]), 1.5))
+            painter.drawRoundedRect(rect.adjusted(1, 1, -1, -1), RADIUS["row"], RADIUS["row"])
+        glyph = index.data(Qt.ItemDataRole.DecorationRole)
+        if glyph is not None:
+            glyph.paint(painter, int(rect.left()+12), int(rect.center().y()-10), 20, 20)
+        painter.setFont(option.font)
+        painter.setPen(QColor(COLORS["accent"] if selected else COLORS["secondary"]))
+        text_rect = rect.adjusted(40, 0, -8, 0)
+        text = painter.fontMetrics().elidedText(str(index.data()), Qt.TextElideMode.ElideRight, int(text_rect.width()))
+        painter.drawText(text_rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, text)
+        painter.restore()
 
 
 class AccountDelegate(QStyledItemDelegate):
@@ -129,6 +161,8 @@ def build_shell(w):
     side.addWidget(label("我的密码库", "section"))
     w.navigation = QListWidget()
     w.navigation.setObjectName("navigation")
+    w.navigation.setItemDelegate(NavigationDelegate(w.navigation))
+    w.navigation.setMouseTracking(True)
     side.addWidget(w.navigation, 1)
     tip = label("在账号编辑中填写分类\n即可出现在这里", "caption")
     side.addWidget(tip)

@@ -1,5 +1,5 @@
 """原生桌面视觉系统：本地图标、浅色层次和统一组件样式。"""
-from PySide6.QtCore import QByteArray, Qt, QEvent, QRectF, QVariantAnimation, QEasingCurve, QTimer, Signal
+from PySide6.QtCore import QByteArray, Qt, QEvent, QRectF, QVariantAnimation, QEasingCurve, QTimer, Signal, QSize
 from PySide6.QtGui import QIcon, QPixmap, QColor, QPen
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtGui import QPainter
@@ -79,10 +79,8 @@ QLineEdit#detailValue { background: transparent; border: 1px solid transparent; 
 QLineEdit#detailValue:focus { border-color: @accent; }
 QComboBox::drop-down { border: none; width: 20px; }
 QListWidget { background: transparent; border: none; }
-QListWidget#navigation::item { min-height: 36px; border-radius: @row_radius; padding: 0 8px; margin: 2px 0; border-left: 3px solid transparent; color: @secondary; }
-QListWidget#navigation::item:selected { background: @selection; color: @accent; border-left-color: @accent; font-weight: 600; }
-QListWidget#navigation::item:hover:!selected { background: @hover; }
-QListWidget#navigation::item:focus { border: 1px solid @accent; border-left: 3px solid @accent; }
+QListWidget#navigation { selection-background-color: transparent; outline: none; }
+QListWidget#navigation::item, QListWidget#navigation::item:selected, QListWidget#navigation::item:hover { background: transparent; border: none; }
 QScrollArea { border: none; background: transparent; }
 QScrollBar:vertical { background: transparent; width: 10px; margin: 2px; }
 QScrollBar::handle:vertical { background: @input_border; border-radius: 3px; min-height: 30px; }
@@ -115,7 +113,7 @@ for _name, _value in COLORS.items():
 from PySide6.QtWidgets import (
     QApplication, QPushButton, QDialog, QFormLayout, QLabel,
     QGraphicsDropShadowEffect, QScrollArea, QWidget, QVBoxLayout, QLayout,
-    QRadioButton, QButtonGroup, QHBoxLayout,
+    QRadioButton, QButtonGroup, QHBoxLayout, QMenu,
 )
 
 
@@ -143,6 +141,18 @@ class Button(QPushButton):
         self._animation.valueChanged.connect(self._set_background)
         self.pressed.connect(self.sync_state)
         self.released.connect(self.sync_state)
+
+    def sizeHint(self):
+        self.ensurePolished()
+        if not self.text():
+            return QSize(36, 36)
+        text_size = self.fontMetrics().size(Qt.TextFlag.TextShowMnemonic, self.text())
+        # Match paintEvent exactly: a 20 px icon, 6 px gap, 12 px padding on each side.
+        width = text_size.width() + (26 if not self.icon().isNull() else 0) + 28
+        return QSize(width, max(36, text_size.height() + 16))
+
+    def minimumSizeHint(self):
+        return self.sizeHint()
 
     def _set_background(self, value):
         self._background = value
@@ -182,6 +192,7 @@ class Button(QPushButton):
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setFont(self.font())
         role = self.objectName()
         color = COLORS["disabled"] if not self.isEnabled() else (
             COLORS["surface"] if role == "primary" else COLORS["danger"] if role == "danger" else COLORS["text"])
@@ -199,10 +210,10 @@ class Button(QPushButton):
         painter.setPen(QColor(color))
         rect = self.rect().adjusted(12, 0, -12, 0)
         text = self.text()
-        width = painter.fontMetrics().horizontalAdvance(text)
+        width = painter.fontMetrics().size(Qt.TextFlag.TextShowMnemonic, text).width()
         has_icon = not self.icon().isNull()
         total = width + (26 if has_icon and text else 20 if has_icon else 0)
-        x = rect.left() if role == "quiet" else max(rect.left(), (self.width() - total) // 2)
+        x = rect.left() if role == "quiet" and text else (self.width() - total) // 2
         if has_icon:
             self.icon().paint(painter, x, (self.height()-20)//2, 20, 20,
                               mode=QIcon.Mode.Normal if self.isEnabled() else QIcon.Mode.Disabled)
@@ -321,3 +332,27 @@ class DurationChoice(QWidget):
         button = self.group.button(index)
         if button is not None:
             button.setChecked(True)
+
+
+class RoundedMenu(QMenu):
+    """Translucent popup corners with native QAction and keyboard semantics."""
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("roundedMenu")
+        self.setWindowFlag(Qt.WindowType.FramelessWindowHint, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setStyleSheet("""
+            QMenu#roundedMenu { background: transparent; border: none; padding: 8px; }
+            QMenu#roundedMenu::item { padding: 10px 24px; border-radius: 8px; margin: 2px 0; }
+            QMenu#roundedMenu::item:selected { background: #E8F0FF; color: #3567CE; }
+            QMenu#roundedMenu::item:disabled { color: #66748A; }
+        """)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(QPen(QColor(COLORS["border"]), 1))
+        painter.setBrush(QColor(COLORS["surface"]))
+        painter.drawRoundedRect(QRectF(self.rect()).adjusted(.5, .5, -.5, -.5), RADIUS["card"], RADIUS["card"])
+        painter.end()
+        super().paintEvent(event)
