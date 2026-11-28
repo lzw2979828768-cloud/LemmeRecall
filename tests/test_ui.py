@@ -35,7 +35,7 @@ def test_manual_mapping_review_and_confirmation(app, monkeypatch):
     dialog.show()
     app.processEvents()
     assert not dialog.confirm.isEnabled()
-    dialog.buttons["add"].click()
+    assert dialog.review.position == 1
     assert dialog.buttons["update"].isEnabled()
     assert dialog.details.item(3, 1).text() == "已提供（隐藏）"
     dialog.reveal.setChecked(True)
@@ -50,10 +50,8 @@ def test_manual_mapping_review_and_confirmation(app, monkeypatch):
     assert next(iter(store.entries.values())).record.password == "DEMO_OTHER"
 
 
-def test_cancel_discards_draft_and_gate(app):
+def test_cancel_discards_draft_and_add_available(app):
     window = MainWindow()
-    assert not window.manual.isEnabled()
-    window.demo.setChecked(True)
     assert window.manual.isEnabled()
     row = validate(1, {"name": "虚构", "password": "DEMO"})
     review = window.store.begin((row,), "测试")
@@ -68,7 +66,6 @@ def test_background_file_to_mapping_review_and_home(app, monkeypatch):
     from PySide6.QtWidgets import QFileDialog
     root = Path(__file__).resolve().parents[1] / "示例" / "导入样本"
     window = MainWindow()
-    window.demo.setChecked(True)
     monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *a, **kw: (str(root / "01_基础账号_虚构.csv"), ""))
     monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
 
@@ -90,7 +87,7 @@ def test_background_file_to_mapping_review_and_home(app, monkeypatch):
         QTest.qWait(10)
     assert window.accounts.rowCount() == 2
     assert "新增 2" in window.status.text()
-    assert "DEMO_ONLY" not in " ".join(window.accounts.item(i, j).text() for i in range(2) for j in range(6))
+    assert "DEMO_ONLY" not in " ".join(window.accounts.item(i, j).text() for i in range(2) for j in range(window.accounts.columnCount()))
     assert window.file.isEnabled()
     window.close()
 
@@ -106,7 +103,6 @@ def test_vault_ui_create_save_reopen_backup_restore(app, monkeypatch, tmp_path):
     window = MainWindow()
     window.create_vault()
     assert isinstance(window.store, VaultStore) and path.exists()
-    window.demo.setChecked(True)
 
     def accept_review(dialog):
         dialog.buttons["add"].click()
@@ -152,7 +148,6 @@ def test_lock_discards_late_parser_results(app, tmp_path):
 def test_filtered_selection_edits_correct_id_and_resolves_pending(app, monkeypatch):
     from lemme_recall.edit_ui import EditDialog
     window = MainWindow()
-    window.demo.setChecked(True)
     for name, user, source in [("第一个账号", "first", "来源 A"), ("待补全账号", "", "来源 B")]:
         plan = window.store.begin((validate(1, dict(name=name, url="https://demo.example", username=user, password="DEMO_ONLY")),), source)
         plan.decide("add")
@@ -161,8 +156,6 @@ def test_filtered_selection_edits_correct_id_and_resolves_pending(app, monkeypat
     original = window.store.entries[first]
     window.refresh_accounts()
     window.search.setText("待补全")
-    window.source_filter.setCurrentIndex(window.source_filter.findData("来源 B"))
-    window.review_filter.setCurrentIndex(window.review_filter.findData(True))
     assert window.visible_ids == [second] and window.accounts.rowCount() == 1
     window.accounts.selectRow(0)
     assert window.edit_button.isEnabled()
@@ -170,21 +163,17 @@ def test_filtered_selection_edits_correct_id_and_resolves_pending(app, monkeypat
     def edit_exec(dialog):
         assert dialog.edit.entry_id == second
         dialog.inputs["username"].setText("filled")
-        dialog.preview_button.click()
-        dialog.resolved.setChecked(True)
         dialog.save.click()
         return dialog.result()
     monkeypatch.setattr(EditDialog, "exec", edit_exec)
     window.edit_button.click()
     assert window.store.entries[first] == original
     assert not window.store.entries[second].needs_review
-    assert window.accounts.rowCount() == 0 and not window.edit_button.isEnabled()
-    window.review_filter.setCurrentIndex(0)
     assert window.visible_ids == [second]
     window.close()
 
 
-def test_edit_preview_invalidates_and_preserves_untouched_multiline_fields(app, monkeypatch):
+def test_direct_edit_preserves_untouched_multiline_fields(app, monkeypatch):
     from lemme_recall.edit_ui import EditDialog
     store = MemoryStore()
     values = dict(name="演示", url="https://demo.example", username="demo", password=" DEMO_SPACES ",
@@ -196,16 +185,9 @@ def test_edit_preview_invalidates_and_preserves_untouched_multiline_fields(app, 
     old = store.entries[key]
     dialog = EditDialog(store, key)
     dialog.inputs["name"].setText("新名称")
-    dialog.preview_button.click()
     assert dialog.save.isEnabled()
-    assert dialog.details.item(3, 1).text() == "已提供（隐藏）"
     dialog.inputs["name"].setText("再次修改")
-    assert not dialog.save.isEnabled() and dialog.preview_values is None
-    dialog.preview_button.click()
-    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.No)
-    dialog.save.click()
-    assert store.entries[key] == old
-    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: pytest.fail("普通编辑不应二次确认"))
     dialog.save.click()
     new = store.entries[key].record
     assert new.name == "再次修改" and new.notes == values["notes"]
@@ -223,9 +205,7 @@ def test_edit_dialog_cancel_and_incomplete_state(app):
     old = store.entries[key]
     dialog = EditDialog(store, key)
     dialog.inputs["notes"].setPlainText("补充说明\n新一行")
-    dialog.preview_button.click()
-    assert not dialog.resolved.isEnabled()
-    assert dialog.preview_values["notes"] == "补充说明\n新一行"
+    assert dialog.values()["notes"] == "补充说明\n新一行"
     dialog.reject()
     dialog.clear_sensitive()
     assert store.entries[key] == old
@@ -242,8 +222,6 @@ def test_persistent_editor_saves_and_survives_reopen(app, tmp_path, monkeypatch)
     key = next(iter(store.entries))
     dialog = EditDialog(store, key)
     dialog.inputs["username"].setText("fixed")
-    dialog.preview_button.click()
-    dialog.resolved.setChecked(True)
     monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
     dialog.save.click()
     assert dialog.result() == QDialog.DialogCode.Accepted
@@ -251,3 +229,83 @@ def test_persistent_editor_saves_and_survives_reopen(app, tmp_path, monkeypatch)
     store.lock()
     reopened = VaultStore.unlock(store.path, password)
     assert reopened.entries[key].record.username == "fixed" and not reopened.entries[key].needs_review
+
+def test_categories_search_details_and_lock(app, tmp_path):
+    from lemme_recall.vault import VaultStore
+    from PySide6.QtWidgets import QLineEdit
+    store = VaultStore.create(tmp_path / 'categories.lmr', 'DEMO_MASTER_CATEGORY')
+    for name, tags in [('工作账号', ['工作', '开发']), ('学习账号', ['学习']), ('其他账号', [])]:
+        review = store.begin((validate(1, dict(name=name, url='https://demo.example', username=name,
+            password='DEMO_CATEGORY_SECRET', tags=tags)),), '虚构分类样本')
+        review.decide('add')
+        review.commit(confirmed=True)
+    window = MainWindow()
+    window.use_vault(store)
+    labels = [window.navigation.item(i).text() for i in range(window.navigation.count())]
+    window.navigation.setCurrentRow(labels.index('工作'))
+    assert window.accounts.rowCount() == 1
+    assert window.detail_title.text() == '工作账号'
+    window.reveal.click()
+    assert window.detail_fields['password'].echoMode() == QLineEdit.EchoMode.Normal
+    window.search.setText('不存在')
+    assert window.accounts.rowCount() == 0 and not window.detail_fields['password'].text()
+    window.search.clear()
+    assert window.detail_fields['password'].echoMode() == QLineEdit.EchoMode.Password
+    window.lock_vault()
+    assert not any(field.text() for field in window.detail_fields.values())
+    assert window.navigation.count() == 2
+    # 设置是长期存在的窗口；锁定不得清空按钮和锁定间隔选项。
+    assert window.idle_choice.count() == 4
+    window.use_vault(VaultStore.unlock(store.path, 'DEMO_MASTER_CATEGORY'))
+    assert '工作' in [window.navigation.item(i).text() for i in range(window.navigation.count())]
+    window.close()
+
+
+def test_manual_add_saves_without_import_review(app, monkeypatch):
+    window = MainWindow()
+    def manual_exec(dialog):
+        for key, value in dict(name='手动账号', url='https://manual.example', username='demo',
+            password=' DEMO_ONLY ', tags='工作;开发').items():
+            dialog.inputs[key].setText(value)
+        dialog.preview()
+        return dialog.result()
+    monkeypatch.setattr(ManualDialog, 'exec', manual_exec)
+    monkeypatch.setattr(ReviewDialog, 'exec', lambda *a: pytest.fail('普通新增不应打开导入核对'))
+    window.add_manual()
+    entry = next(iter(window.store.entries.values()))
+    assert entry.record.password == ' DEMO_ONLY ' and entry.record.tags == ('工作', '开发')
+    monkeypatch.setattr(QMessageBox, 'question', lambda *a, **k: QMessageBox.StandardButton.Yes)
+    window.close()
+
+
+def test_edit_conflict_requires_decision(app, monkeypatch):
+    from lemme_recall.edit_ui import EditDialog
+    store = MemoryStore()
+    for user in ('first', 'second'):
+        review = store.begin((validate(1, dict(name=user, url='https://same.example', username=user,
+            password='DEMO_ONLY')),), '虚构样本')
+        review.decide('add')
+        review.commit(confirmed=True)
+    first, second = tuple(store.entries)
+    original = dict(store.entries)
+    dialog = EditDialog(store, second)
+    dialog.inputs['username'].setText('first')
+    monkeypatch.setattr(QMessageBox, 'question', lambda *a, **k: QMessageBox.StandardButton.No)
+    dialog.save.click()
+    assert dict(store.entries) == original
+    monkeypatch.setattr(QMessageBox, 'question', lambda *a, **k: QMessageBox.StandardButton.Yes)
+    dialog.save.click()
+    assert store.entries[first] == original[first]
+    assert store.entries[second].record.username == 'first'
+    dialog.clear_sensitive()
+
+
+def test_import_auto_new_and_duplicate_stays_draft_until_confirmed(app):
+    row = validate(1, dict(name='演示', url='https://demo.example', username='demo', password='DEMO_ONLY'))
+    store = MemoryStore()
+    dialog = ReviewDialog(store.begin((row, row), '虚构样本'))
+    assert dialog.confirm.isEnabled()
+    assert dialog.review.summary().added == 1 and dialog.review.summary().skipped == 1
+    assert not store.entries
+    dialog.confirm.click()
+    assert len(store.entries) == 1

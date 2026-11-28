@@ -9,7 +9,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget, QInputDialog, QProgressDialog, QApplication, QPlainTextEdit,
 )
 
-from .application import MemoryStore, search_entries, source_labels, TrashAction
+from .application import MemoryStore, search_entries, TrashAction
 from .domain import FIELDS, LABELS, ImportProblem, validate
 from .importers import candidates, parse_file
 from .vault import VaultStore, data_root
@@ -97,7 +97,7 @@ class Parser(QThread):
 class MappingDialog(QDialog):
     def __init__(self, source, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("字段映射 · 未知列默认忽略")
+        self.setWindowTitle("导入 · 对应字段")
         self.resize(520, 390)
         self.source = source
         self.rows = None
@@ -136,28 +136,33 @@ class MappingDialog(QDialog):
 class ManualDialog(QDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("手动添加 · 仅使用虚构数据")
-        self.resize(520, 400)
+        self.setWindowTitle("新增账号")
+        self.resize(560, 470)
         self.row = None
         layout = QVBoxLayout(self)
         form = QFormLayout()
         self.inputs = {}
         for key in FIELDS:
-            editor = QLineEdit()
+            editor = QPlainTextEdit() if key == "notes" else QLineEdit()
+            if key == "notes":
+                editor.setMaximumHeight(90)
+            if key == "tags":
+                editor.setPlaceholderText("例如：工作;学习，可自定义")
             if key == "password":
                 editor.setEchoMode(QLineEdit.EchoMode.Password)
             self.inputs[key] = editor
-            form.addRow(LABELS[key] + ("（分号分隔）" if key == "tags" else ""), editor)
-        self.missing = QCheckBox("密码未提供（与空密码区分）")
+            form.addRow(("分类（分号分隔）" if key == "tags" else LABELS[key]), editor)
+        self.missing = QCheckBox("尚未设置密码")
         self.missing.toggled.connect(lambda checked: self.inputs["password"].setDisabled(checked))
         form.addRow(self.missing)
         layout.addLayout(form)
-        button = QPushButton("预览并核对")
+        button = QPushButton("保存账号")
+        button.setObjectName("primary")
         button.clicked.connect(self.preview)
         layout.addWidget(button)
 
     def preview(self):
-        values = {k: edit.text() for k, edit in self.inputs.items()}
+        values = {k: edit.toPlainText() if isinstance(edit, QPlainTextEdit) else edit.text() for k, edit in self.inputs.items()}
         values["tags"] = values["tags"].split(";") if values["tags"] else []
         if self.missing.isChecked():
             values["password"] = None
@@ -174,7 +179,7 @@ class ReviewDialog(QDialog):
         self.review = review
         self.persistent = getattr(review.store, "persistent", False)
         self.invalid_count = sum(bool(row.errors) for row in review.rows)
-        self.setWindowTitle("导入预览与冲突核对 · 尚未保存")
+        self.setWindowTitle("导入预览")
         self.resize(1040, 760)
         layout = QVBoxLayout(self)
         self.progress = QLabel()
@@ -193,7 +198,7 @@ class ReviewDialog(QDialog):
         layout.addWidget(self.target)
         self.details = table(["字段", "已有／前面已接受的记录", "当前导入记录"])
         layout.addWidget(self.details, 2)
-        self.reveal = QCheckBox("临时显示本条虚构密码（切换记录后自动隐藏）")
+        self.reveal = QCheckBox("显示密码")
         self.reveal.toggled.connect(self.show_comparison)
         layout.addWidget(self.reveal)
         actions = QHBoxLayout()
@@ -208,7 +213,8 @@ class ReviewDialog(QDialog):
         bottom = QHBoxLayout()
         cancel = QPushButton("取消整个批次")
         cancel.clicked.connect(self.reject)
-        self.confirm = QPushButton("确认并加密保存" if self.persistent else "确认汇总并应用到本次会话")
+        self.confirm = QPushButton("确认导入")
+        self.confirm.setObjectName("primary")
         self.confirm.clicked.connect(self.commit)
         bottom.addWidget(cancel)
         bottom.addWidget(self.confirm)
@@ -217,6 +223,14 @@ class ReviewDialog(QDialog):
 
     def refresh(self):
         self.reveal.setChecked(False)
+        while not self.review.ready:
+            _, assessment = self.review.current()
+            action = {"new": "add", "duplicate": "skip"}.get(assessment.kind)
+            if action is None:
+                break
+            index = self.review.position
+            self.review.decide(action)
+            self.preview.setItem(index, 5, QTableWidgetItem("新增" if action == "add" else "重复，已跳过"))
         self.confirm.setEnabled(self.review.ready)
         self.target.clear()
         if self.review.ready:
@@ -265,11 +279,6 @@ class ReviewDialog(QDialog):
             QMessageBox.warning(self, "无法继续", str(exc))
 
     def commit(self):
-        answer = QMessageBox.question(self, "确认本批次结果", self.review.summary().summary() + ("\n确认加密保存到保险库？" if self.persistent else "\n仅在内存中保留。确认应用？"),
-                                      QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                                      QMessageBox.StandardButton.No)
-        if answer != QMessageBox.StandardButton.Yes:
-            return
         try:
             if self.persistent:
                 run_job(self, lambda: self.review.commit(confirmed=True), "正在备份并加密保存……")
@@ -295,95 +304,8 @@ class MainWindow(QMainWindow):
         self.epoch = 0
         self.visible_ids = []
         self.worker = None
-        self.setWindowTitle("LemmeRecall · 账密导入整理原型")
-        self.resize(1120, 720)
-        root = QWidget()
-        self.setCentralWidget(root)
-        layout = QVBoxLayout(root)
-        title = QLabel("LemmeRecall  /  导入整理")
-        title.setStyleSheet("font-size: 25px; font-weight: 600; padding: 12px 0;")
-        layout.addWidget(title)
-        warning = QLabel("测试版本：请继续使用虚构数据验证。加密保险库可持久保存；内存演示模式退出即清空。主密码无法找回。")
-        warning.setWordWrap(True)
-        warning.setStyleSheet("background: #fff2ce; color: #684c14; padding: 12px;")
-        layout.addWidget(warning)
-        vault_controls = QHBoxLayout()
-        self.vault_buttons = []
-        for label, callback in [("创建保险库", self.create_vault), ("打开／解锁", self.open_vault),
-                                ("立即锁定", self.lock_vault), ("加密备份", self.backup_vault),
-                                ("从备份恢复", self.restore_vault), ("修改主密码", self.change_password)]:
-            button = QPushButton(label)
-            button.clicked.connect(callback)
-            vault_controls.addWidget(button)
-            self.vault_buttons.append(button)
-        layout.addLayout(vault_controls)
-        security = QHBoxLayout()
-        security.addWidget(QLabel("无操作自动锁定："))
-        self.idle_choice = QComboBox()
-        for minutes in (1, 5, 10, 15):
-            self.idle_choice.addItem(f"{minutes} 分钟", minutes * 60)
-        self.idle_choice.setCurrentIndex(1)
-        security.addWidget(self.idle_choice)
-        security.addWidget(QLabel("复制内容 30 秒后清理；此处设置仅本次运行有效。"))
-        security.addStretch()
-        layout.addLayout(security)
-        self.vault_label = QLabel("当前：内存演示模式。需要持久保存时，请先创建或打开保险库。")
-        self.vault_label.setWordWrap(True)
-        layout.addWidget(self.vault_label)
-        self.demo = QCheckBox("我确认本次仅使用虚构数据")
-        self.demo.toggled.connect(self.set_actions)
-        layout.addWidget(self.demo)
-        controls = QHBoxLayout()
-        self.manual = QPushButton("手动添加")
-        self.manual.clicked.connect(self.add_manual)
-        self.file = QPushButton("选择 CSV / JSON 文件")
-        self.file.clicked.connect(self.choose_file)
-        controls.addWidget(self.manual)
-        controls.addWidget(self.file)
-        self.source = QComboBox()
-        self.source.addItems(["通用 CSV／JSON", "Edge 格式演示（未核验实机）", "手机来源待确认"])
-        controls.addWidget(self.source)
-        layout.addLayout(controls)
-        self.status = QLabel("从手动添加或选择文件开始。CSV 先映射字段；JSON 使用标准格式 v1。")
-        self.status.setWordWrap(True)
-        layout.addWidget(self.status)
-        filters = QHBoxLayout()
-        self.search = QLineEdit()
-        self.search.setPlaceholderText("搜索名称、网址或用户名（不搜索密码）")
-        self.source_filter = QComboBox()
-        self.source_filter.addItem("全部来源", None)
-        self.review_filter = QComboBox()
-        self.review_filter.addItem("全部状态", None)
-        self.review_filter.addItem("待核对", True)
-        self.review_filter.addItem("已核对", False)
-        self.edit_button = QPushButton("编辑所选账号")
-        self.edit_button.clicked.connect(self.edit_selected)
-        filters.addWidget(self.search, 3)
-        filters.addWidget(self.source_filter, 2)
-        filters.addWidget(self.review_filter)
-        filters.addWidget(self.edit_button)
-        layout.addLayout(filters)
-        self.search.textChanged.connect(self.refresh_accounts)
-        self.source_filter.currentIndexChanged.connect(self.refresh_accounts)
-        self.review_filter.currentIndexChanged.connect(self.refresh_accounts)
-        self.result_count = QLabel("显示 0 / 0 条账号")
-        layout.addWidget(self.result_count)
-        account_actions = QHBoxLayout()
-        self.copy_user = QPushButton("复制用户名")
-        self.copy_password = QPushButton("复制密码")
-        self.delete_button = QPushButton("移入回收站")
-        self.trash_button = QPushButton("回收站")
-        self.copy_user.clicked.connect(lambda: self.copy_selected("username"))
-        self.copy_password.clicked.connect(lambda: self.copy_selected("password"))
-        self.delete_button.clicked.connect(self.delete_selected)
-        self.trash_button.clicked.connect(self.show_trash)
-        for button in (self.copy_user, self.copy_password, self.delete_button, self.trash_button):
-            account_actions.addWidget(button)
-        layout.addLayout(account_actions)
-        self.accounts = table(["名称", "网址", "用户名", "密码状态", "核对状态", "来源"])
-        self.accounts.cellDoubleClicked.connect(self.view_entry)
-        self.accounts.itemSelectionChanged.connect(self.set_actions)
-        layout.addWidget(self.accounts)
+        from .shell import build_shell
+        build_shell(self)
         self.clipboard_guard = ClipboardGuard(QApplication.clipboard(), self)
         self.idle_guard = IdleGuard(self, self.lock_vault,
             lambda: isinstance(self.store, VaultStore) and not self.store.locked and not self._locked_view)
@@ -393,12 +315,10 @@ class MainWindow(QMainWindow):
     def set_actions(self):
         busy = bool(self._jobs or (self.worker and self.worker.isRunning()))
         unlocked = not getattr(self.store, "locked", False) and not self._locked_view
-        enabled = self.demo.isChecked() and not busy and unlocked
+        enabled = not busy and unlocked
         self.manual.setEnabled(enabled)
         self.file.setEnabled(enabled)
         self.search.setEnabled(unlocked)
-        self.source_filter.setEnabled(unlocked)
-        self.review_filter.setEnabled(unlocked)
         self.edit_button.setEnabled(enabled and 0 <= self.accounts.currentRow() < len(self.visible_ids))
         selected = enabled and 0 <= self.accounts.currentRow() < len(self.visible_ids)
         entry = self.store.entries.get(self.visible_ids[self.accounts.currentRow()]) if selected else None
@@ -461,7 +381,7 @@ class MainWindow(QMainWindow):
             return
         try:
             self.use_vault(run_job(self, lambda: VaultStore.unlock(path, password), "正在验证主密码与文件……"))
-            self.status.setText("已读取加密保存的账号。双击列表可核对详情。")
+            self.status.setText("已打开保险库，选择账号即可查看详情。")
         except ImportProblem as exc:
             QMessageBox.warning(self, "无法解锁", str(exc))
 
@@ -475,13 +395,12 @@ class MainWindow(QMainWindow):
                 dialog.hide()
             self.accounts.setRowCount(0)
             self.visible_ids = []
+            from .shell import show_details, refresh_navigation
+            show_details(self)
+            refresh_navigation(self)
             self.search.blockSignals(True)
             self.search.clear()
             self.search.blockSignals(False)
-            self.source_filter.blockSignals(True)
-            self.source_filter.clear()
-            self.source_filter.addItem("全部来源", None)
-            self.source_filter.blockSignals(False)
             self.result_count.setText("已锁定")
             self.vault_label.setText("保险库已锁定。请使用打开／解锁重新输入主密码。")
             self.status.setText("账号已隐藏，未完成的文件解析结果不会应用。")
@@ -495,6 +414,8 @@ class MainWindow(QMainWindow):
         # 先关闭并遮蔽敏感弹窗；后台临界操作完成后再销毁会话密钥。
         for dialog in reversed(self.findChildren(QDialog)):
             dialog.reject()
+            if dialog is self.settings:
+                continue
             for widget in dialog.findChildren(QWidget):
                 if isinstance(widget, (QLineEdit, QPlainTextEdit, QLabel, QComboBox)):
                     widget.blockSignals(True)
@@ -644,27 +565,27 @@ class MainWindow(QMainWindow):
             return
         row = self.accounts.currentRow()
         selected = self.visible_ids[row] if 0 <= row < len(self.visible_ids) else None
-        current_source = self.source_filter.currentData()
-        labels = sorted({label for e in self.store.entries.values() for label in source_labels(e)})
-        self.source_filter.blockSignals(True)
-        self.source_filter.clear()
-        self.source_filter.addItem("全部来源", None)
-        for label in labels:
-            self.source_filter.addItem(label, label)
-        index = self.source_filter.findData(current_source)
-        self.source_filter.setCurrentIndex(max(0, index))
-        self.source_filter.blockSignals(False)
-        rows = search_entries(self.store, self.search.text(), self.source_filter.currentData(), self.review_filter.currentData())
+        from .shell import refresh_navigation, show_details
+        refresh_navigation(self)
+        rows = search_entries(self.store, self.search.text())
+        category = self.navigation.currentItem().data(Qt.ItemDataRole.UserRole) if self.navigation.currentItem() else None
+        rows = [e for e in rows if category is None or
+                (category == "" and not self.store.entries[e.entry_id].record.tags) or
+                category in self.store.entries[e.entry_id].record.tags]
         self.visible_ids = [entry.entry_id for entry in rows]
-        fill(self.accounts, [(e.name, e.url, e.username, e.password_status,
-                              "待核对" if e.needs_review else "已核对", "\n".join(e.sources)) for e in rows])
+        self.accounts.blockSignals(True)
+        fill(self.accounts, [(f"{e.name or e.url or '未命名账号'}\n{e.username or '未填写用户名'}",) for e in rows])
         self.accounts.clearSelection()
         self.accounts.setCurrentCell(-1, -1)
         if selected in self.visible_ids:
             self.accounts.selectRow(self.visible_ids.index(selected))
+        self.accounts.blockSignals(False)
+        if selected not in self.visible_ids and rows:
+            self.accounts.selectRow(0)
+        show_details(self)
         self.result_count.setText(f"显示 {len(rows)} / {len(self.store.entries)} 条账号" + (" · 没有匹配结果" if not rows and self.store.entries else ""))
         if isinstance(self.store, VaultStore) and not self.store.locked:
-            self.vault_label.setText(f"已解锁：{self.store.path} · 修订 {self.store.revision}")
+            self.vault_label.setText("本地保险库 · 已解锁")
         self.set_actions()
 
     def edit_selected(self):
@@ -674,7 +595,7 @@ class MainWindow(QMainWindow):
 
     def edit_entry(self, entry_id):
         from .edit_ui import EditDialog
-        if not self.demo.isChecked() or getattr(self.store, "locked", False) or self._locked_view:
+        if getattr(self.store, "locked", False) or self._locked_view:
             return
         try:
             dialog = EditDialog(self.store, entry_id, self)
@@ -690,59 +611,41 @@ class MainWindow(QMainWindow):
         dialog.clear_sensitive()
         dialog.deleteLater()
 
-    def view_entry(self, index, column):
-        if getattr(self.store, "locked", False) or not 0 <= index < len(self.visible_ids):
-            return
-        entry_id = self.visible_ids[index]
-        entry = self.store.entries[entry_id]
-        dialog = QDialog(self)
-        dialog.setWindowTitle("账号详情")
-        dialog.resize(650, 440)
-        layout = QVBoxLayout(dialog)
-        details = table(["字段", "内容"])
-        reveal = QCheckBox("临时显示密码")
-        def refresh():
-            fill(details, [(LABELS[k], (entry.record.password if reveal.isChecked() else entry.record.password_status)
-                           if k == "password" else ("；".join(entry.record.tags) if k == "tags" else getattr(entry.record, k))) for k in FIELDS])
-        reveal.toggled.connect(refresh)
-        layout.addWidget(details)
-        layout.addWidget(reveal)
-        copies = QHBoxLayout()
-        for field, label in (("username", "复制用户名"), ("password", "复制密码")):
-            button = QPushButton(label)
-            button.setEnabled(getattr(entry.record, field) not in (None, ""))
-            button.clicked.connect(lambda checked=False, f=field: self.copy_entry(entry_id, f))
-            copies.addWidget(button)
-        layout.addLayout(copies)
-        edit = QPushButton("编辑此账号／处理待核对")
-        edit.setEnabled(self.demo.isChecked())
-        edit.clicked.connect(dialog.accept)
-        layout.addWidget(edit)
-        refresh()
-        accepted = dialog.exec() == QDialog.DialogCode.Accepted
-        details.clearContents()
-        dialog.deleteLater()
-        if accepted:
-            self.edit_entry(entry_id)
-
     def add_manual(self):
         dialog = ManualDialog(self)
         if dialog.exec() == QDialog.DialogCode.Accepted:
-            self.start_review((dialog.row,), "手动录入")
+            review = self.store.begin((dialog.row,), "手动录入")
+            _, assessment = review.current()
+            if assessment.kind in ("new", "incomplete"):
+                review.decide("add")
+                try:
+                    if isinstance(self.store, VaultStore):
+                        run_job(self, lambda: review.commit(confirmed=True))
+                    else:
+                        review.commit(confirmed=True)
+                    self.refresh_accounts()
+                    self.status.setText("账号已保存")
+                except ImportProblem as exc:
+                    QMessageBox.warning(self, "未保存", str(exc))
+                finally:
+                    review.cancel()
+            else:
+                review.cancel()
+                self.start_review((dialog.row,), "手动录入")
         for editor in dialog.inputs.values():
             editor.clear()
         dialog.row = None
         dialog.deleteLater()
 
     def choose_file(self):
-        path, _ = QFileDialog.getOpenFileName(self, "选择虚构导入样本", "", "导入文件 (*.csv *.json)", options=QFileDialog.Option.DontUseNativeDialog)
+        path, _ = QFileDialog.getOpenFileName(self, "导入 CSV / JSON", "", "导入文件 (*.csv *.json)", options=QFileDialog.Option.DontUseNativeDialog)
         if path:
             self.load_file(path)
 
     def load_file(self, path):
         if self.worker and self.worker.isRunning():
             return
-        self.import_source = self.source.currentText()
+        self.import_source = "CSV / JSON"
         self.parse_epoch = self.epoch
         self.worker = Parser(path, self)
         self.worker.loaded.connect(self.loaded)

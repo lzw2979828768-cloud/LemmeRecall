@@ -1,0 +1,286 @@
+"""简洁的原生三栏界面，低频操作集中到设置。"""
+from PySide6.QtCore import Qt, QRectF
+from PySide6.QtGui import QColor, QFont, QPainter
+from PySide6.QtWidgets import (
+    QWidget, QFrame, QLabel, QPushButton, QVBoxLayout, QHBoxLayout,
+    QLineEdit, QComboBox, QListWidget, QListWidgetItem,
+    QSplitter, QDialog, QScrollArea, QAbstractItemView, QStyledItemDelegate, QStyle, QLayout,
+)
+from .appearance import STYLE, icon
+
+
+def label(text, role=None):
+    widget = QLabel(text)
+    widget.setTextFormat(Qt.TextFormat.PlainText)
+    if role:
+        widget.setObjectName(role)
+    return widget
+
+
+def button(text, glyph, callback, role=None):
+    widget = QPushButton(text)
+    widget.setIcon(icon(glyph, "#ffffff" if role == "primary" else "#71809a"))
+    if role:
+        widget.setObjectName(role)
+    widget.clicked.connect(callback)
+    return widget
+
+
+class AccountDelegate(QStyledItemDelegate):
+    """同一列表项内区分名称和用户名，保留原生键盘与无障碍数据。"""
+    def paint(self, painter, option, index):
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        rect = option.rect.adjusted(1, 3, -1, -3)
+        selected = bool(option.state & QStyle.StateFlag.State_Selected)
+        hovered = bool(option.state & QStyle.StateFlag.State_MouseOver)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor("#edf3ff" if selected else "#f7f9fd" if hovered else "#ffffff"))
+        painter.drawRoundedRect(QRectF(rect), 10, 10)
+        title, _, subtitle = str(index.data()).partition("\n")
+        avatar = QRectF(rect.left() + 10, rect.top() + 15, 36, 36)
+        painter.setBrush(QColor("#dce8fd" if selected else "#edf1f8"))
+        painter.drawRoundedRect(avatar, 10, 10)
+        painter.setPen(QColor("#5677af"))
+        font = QFont(option.font)
+        font.setPixelSize(16)
+        font.setBold(True)
+        painter.setFont(font)
+        painter.drawText(avatar, Qt.AlignmentFlag.AlignCenter, title[:1].upper())
+        text_rect = rect.adjusted(57, 10, -10, -10)
+        font.setPixelSize(13)
+        painter.setFont(font)
+        painter.setPen(QColor("#315ea9" if selected else "#33435e"))
+        painter.drawText(text_rect, Qt.AlignmentFlag.AlignTop,
+                         painter.fontMetrics().elidedText(title, Qt.TextElideMode.ElideRight, text_rect.width()))
+        font.setPixelSize(11)
+        font.setBold(False)
+        painter.setFont(font)
+        painter.setPen(QColor("#8490a4"))
+        painter.drawText(text_rect, Qt.AlignmentFlag.AlignBottom,
+                         painter.fontMetrics().elidedText(subtitle, Qt.TextElideMode.ElideRight, text_rect.width()))
+        painter.restore()
+
+
+def build_shell(w):
+    from .ui import table
+    w.setWindowTitle("LemmeRecall · 个人密码库")
+    w.resize(1200, 780)
+    w.setMinimumSize(980, 650)
+    w.setStyleSheet(STYLE)
+    root = QWidget()
+    w.setCentralWidget(root)
+    shell = QHBoxLayout(root)
+    shell.setContentsMargins(0, 0, 0, 0)
+    shell.setSpacing(0)
+    sidebar = QFrame()
+    sidebar.setObjectName("sidebar")
+    sidebar.setFixedWidth(196)
+    side = QVBoxLayout(sidebar)
+    side.setContentsMargins(18, 30, 18, 20)
+    side.setSpacing(13)
+    side.addWidget(label("LemmeRecall", "brand"))
+    side.addWidget(label("记住生活，密码交给这里", "caption"))
+    side.addSpacing(30)
+    side.addWidget(label("我的密码库", "section"))
+    w.navigation = QListWidget()
+    w.navigation.setObjectName("navigation")
+    side.addWidget(w.navigation, 1)
+    tip = label("在账号编辑中填写分类\n即可出现在这里", "caption")
+    side.addWidget(tip)
+    w.trash_button = button(" 回收站", "trash", w.show_trash, "quiet")
+    side.addWidget(w.trash_button)
+    side.addWidget(button(" 设置", "settings", lambda: w.settings.exec(), "quiet"))
+    w.vault_buttons = []
+    w.settings = QDialog(w)
+    w.settings.setWindowTitle("设置 · 保险库")
+    w.settings.resize(470, 530)
+    settings = QVBoxLayout(w.settings)
+    settings.setContentsMargins(26, 26, 26, 26)
+    settings.setSpacing(12)
+    settings.addWidget(label("保险库与备份", "pageTitle"))
+    for text, glyph, callback in [
+        ("创建保险库", "plus", w.create_vault), ("打开 / 解锁保险库", "folder", w.open_vault),
+        ("立即锁定", "lock", w.lock_vault), ("加密备份", "copy", w.backup_vault),
+        ("从备份恢复", "import", w.restore_vault), ("修改主密码", "lock", w.change_password),
+    ]:
+        b = button(text, glyph, callback)
+        w.vault_buttons.append(b)
+        if text == "立即锁定":
+            side.addWidget(b)
+        else:
+            settings.addWidget(b)
+    settings.addSpacing(12)
+    settings.addWidget(label("无操作自动锁定", "section"))
+    w.idle_choice = QComboBox()
+    for minutes in (1, 5, 10, 15):
+        w.idle_choice.addItem(f"{minutes} 分钟", minutes * 60)
+    w.idle_choice.setCurrentIndex(1)
+    settings.addWidget(w.idle_choice)
+    settings.addWidget(label("自动锁定设置仅本次运行有效。", "caption"))
+    w.vault_label = label("体验模式 · 退出不保存", "caption")
+    w.vault_label.setWordWrap(True)
+    side.addWidget(w.vault_label)
+    shell.addWidget(sidebar)
+    main = QVBoxLayout()
+    main.setContentsMargins(26, 26, 26, 16)
+    main.setSpacing(18)
+    header = QHBoxLayout()
+    title = QVBoxLayout()
+    w.page_title = label("全部账号", "pageTitle")
+    title.addWidget(w.page_title)
+    title.addWidget(label("让每一个账号，都有自己的位置。", "muted"))
+    header.addLayout(title)
+    header.addStretch()
+    w.file = button(" 导入", "import", w.choose_file)
+    w.manual = button(" 新增账号", "plus", w.add_manual, "primary")
+    header.addWidget(w.file)
+    header.addWidget(w.manual)
+    main.addLayout(header)
+    w.session_banner = QFrame()
+    w.session_banner.setObjectName("card")
+    banner = QHBoxLayout(w.session_banner)
+    w.session_message = label("体验模式：内容仅保留到退出。创建或打开保险库即可保存。", "muted")
+    w.session_message.setWordWrap(True)
+    banner.addWidget(w.session_message, 1)
+    banner.addWidget(button("创建", "plus", w.create_vault))
+    banner.addWidget(button("打开 / 解锁", "folder", w.open_vault))
+    main.addWidget(w.session_banner)
+    splitter = QSplitter()
+    splitter.setHandleWidth(14)
+    splitter.setChildrenCollapsible(False)
+    list_panel = QFrame()
+    list_panel.setObjectName("listPanel")
+    left = QVBoxLayout(list_panel)
+    left.setContentsMargins(14, 16, 14, 12)
+    w.search = QLineEdit()
+    w.search.setPlaceholderText("搜索账号、网址、用户名")
+    w.search.setClearButtonEnabled(True)
+    left.addWidget(w.search)
+    w.result_count = label("0 个账号", "caption")
+    left.addWidget(w.result_count)
+    # 只显示两行摘要；沿用表格的稳定行选择和键盘导航。
+    w.accounts = table(["账号"])
+    w.accounts.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+    w.accounts.horizontalHeader().hide()
+    w.accounts.setShowGrid(False)
+    w.accounts.setStyleSheet("QTableWidget {border:none;} QTableWidget::item {padding:12px 8px; border-bottom:1px solid #f0f3f8;}")
+    w.accounts.verticalHeader().setDefaultSectionSize(72)
+    w.accounts.setItemDelegate(AccountDelegate(w.accounts))
+    w.accounts.setMouseTracking(True)
+    left.addWidget(w.accounts, 1)
+    list_panel.setMinimumWidth(270)
+    splitter.addWidget(list_panel)
+    panel = QFrame()
+    panel.setObjectName("detailPanel")
+    outer = QVBoxLayout(panel)
+    outer.setContentsMargins(0, 0, 0, 0)
+    detail_scroll = QScrollArea()
+    detail_scroll.setWidgetResizable(True)
+    detail_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+    content = QWidget()
+    content.setStyleSheet("background:transparent;")
+    detail_scroll.setWidget(content)
+    outer.addWidget(detail_scroll)
+    detail = QVBoxLayout(content)
+    detail.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
+    detail.setContentsMargins(26, 28, 26, 24)
+    detail.setSpacing(18)
+    top = QHBoxLayout()
+    w.detail_title = label("欢迎使用", "detailTitle")
+    w.detail_title.setWordWrap(True)
+    top.addWidget(w.detail_title, 1)
+    w.edit_button = button("编辑", "edit", w.edit_selected)
+    top.addWidget(w.edit_button)
+    detail.addLayout(top)
+    w.detail_tags = label("从左侧选择账号查看详情", "muted")
+    w.detail_tags.setWordWrap(True)
+    detail.addWidget(w.detail_tags)
+    w.detail_fields = {}
+    for key, text in (("username", "用户名"), ("password", "密码"), ("url", "网站")):
+        card = QFrame()
+        card.setObjectName("fieldCard")
+        card.setMinimumHeight(64)
+        row = QHBoxLayout(card)
+        col = QVBoxLayout()
+        col.addWidget(label(text, "caption"))
+        value = QLineEdit()
+        value.setReadOnly(True)
+        value.setFrame(False)
+        value.setStyleSheet("background:transparent; border:none; padding:2px 0;")
+        if key == "password":
+            value.setEchoMode(QLineEdit.EchoMode.Password)
+        w.detail_fields[key] = value
+        col.addWidget(value)
+        row.addLayout(col, 1)
+        if key == "password":
+            w.reveal = button("", "eye", lambda: toggle_password(w), "icon")
+            w.reveal.setToolTip("显示 / 隐藏密码")
+            row.addWidget(w.reveal)
+        if key in ("username", "password"):
+            b = button("", "copy", lambda checked=False, f=key: w.copy_selected(f), "icon")
+            b.setToolTip("复制" + text)
+            setattr(w, "copy_user" if key == "username" else "copy_password", b)
+            row.addWidget(b)
+        detail.addWidget(card)
+    detail.addWidget(label("备注", "section"))
+    w.detail_notes = label("新增账号，或从 CSV / JSON 导入已有资料。", "muted")
+    w.detail_notes.setWordWrap(True)
+    w.detail_notes.setAlignment(Qt.AlignmentFlag.AlignTop)
+    w.detail_notes.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+    w.detail_notes.setMinimumHeight(65)
+    detail.addWidget(w.detail_notes, 1)
+    w.delete_button = button("移入回收站", "trash", w.delete_selected, "quiet")
+    detail.addWidget(w.delete_button, 0, Qt.AlignmentFlag.AlignRight)
+    panel.setMinimumWidth(350)
+    splitter.addWidget(panel)
+    splitter.setSizes([340, 580])
+    main.addWidget(splitter, 1)
+    w.status = label("", "notice")
+    w.status.setWordWrap(True)
+    main.addWidget(w.status)
+    shell.addLayout(main, 1)
+    refresh_navigation(w)
+    w.navigation.currentRowChanged.connect(w.refresh_accounts)
+    w.search.textChanged.connect(w.refresh_accounts)
+    w.accounts.itemSelectionChanged.connect(lambda: show_details(w))
+    w.accounts.itemSelectionChanged.connect(w.set_actions)
+
+
+def refresh_navigation(w):
+    current = w.navigation.currentItem()
+    category = current.data(Qt.ItemDataRole.UserRole) if current else None
+    tags = sorted({tag for e in w.store.entries.values() for tag in e.record.tags}) if not w._locked_view else []
+    choices = [("全部账号", None), ("未分类", "")] + [(tag, tag) for tag in tags]
+    w.navigation.blockSignals(True)
+    w.navigation.clear()
+    for title, value in choices:
+        item = QListWidgetItem(icon("grid" if value is None else "folder"), title)
+        item.setData(Qt.ItemDataRole.UserRole, value)
+        w.navigation.addItem(item)
+    index = next((i for i, (_, value) in enumerate(choices) if value == category), 0)
+    w.navigation.setCurrentRow(index)
+    w.page_title.setText(choices[index][0])
+    w.navigation.blockSignals(False)
+
+
+def show_details(w):
+    index = w.accounts.currentRow()
+    entry = w.store.entries.get(w.visible_ids[index]) if not w._locked_view and 0 <= index < len(w.visible_ids) else None
+    w.detail_fields["password"].setEchoMode(QLineEdit.EchoMode.Password)
+    w.reveal.setEnabled(bool(entry and entry.record.password))
+    w.detail_title.setText((entry.record.name or "未命名账号") if entry else ("已锁定" if w._locked_view else "选择一个账号"))
+    w.detail_tags.setText(("  /  ".join(entry.record.tags) or "未分类") if entry else "在左侧查找，或添加你的第一个账号")
+    for key, field in w.detail_fields.items():
+        field.setText((getattr(entry.record, key) or "") if entry else "")
+    w.detail_notes.setText((entry.record.notes or "暂无备注") if entry else "")
+    persistent = getattr(w.store, "persistent", False)
+    w.session_banner.setVisible(not persistent or w._locked_view)
+    w.session_message.setText("保险库已锁定，打开后继续使用。" if w._locked_view else "体验模式：内容仅保留到退出。创建或打开保险库即可保存。")
+    if persistent and not w._locked_view:
+        w.vault_label.setText("本地保险库 · 已解锁")
+
+
+def toggle_password(w):
+    field = w.detail_fields["password"]
+    field.setEchoMode(QLineEdit.EchoMode.Normal if field.echoMode() == QLineEdit.EchoMode.Password else QLineEdit.EchoMode.Password)
