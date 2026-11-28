@@ -123,7 +123,7 @@ def test_vault_ui_create_save_reopen_backup_restore(app, monkeypatch, tmp_path):
     window.close()
     reopened = MainWindow()
     monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *a, **kw: (str(path), ""))
-    reopened.open_vault()
+    reopened.add_existing_vault()
     assert reopened.accounts.rowCount() == 1
     monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *a, **kw: str(tmp_path / "手动备份"))
     reopened.backup_vault()

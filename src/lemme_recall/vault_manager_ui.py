@@ -219,7 +219,7 @@ class VaultManagerDialog(QDialog):
         self.refresh()
 
     def add_existing(self):
-        self.owner.open_vault()
+        self.owner.add_existing_vault()
         self.refresh()
 
     def open_selected(self):

@@ -8,7 +8,7 @@ from PySide6.QtWidgets import (
 )
 from .appearance import Button as QPushButton, DesignDialog as QDialog
 
-from .appearance import STYLE, icon, COLORS, RADIUS, card_shadow, NoticeLabel, set_reduced_motion, motion_enabled
+from .appearance import STYLE, icon, COLORS, RADIUS, card_shadow, NoticeLabel, set_reduced_motion, motion_enabled, DurationChoice
 
 
 def label(text, role=None):
@@ -103,7 +103,8 @@ class AccountDelegate(QStyledItemDelegate):
 
 def build_shell(w):
     from .ui import table
-    w.setWindowTitle("LemmeRecall · 个人密码库")
+    from . import __version__
+    w.setWindowTitle(f"LemmeRecall · 个人密码库 · v{__version__}")
     w.resize(1200, 780)
     available = w.screen().availableGeometry()
     w.setMinimumSize(min(980, max(878, available.width() - 32)), min(650, max(501, available.height() - 80)))
@@ -122,7 +123,8 @@ def build_shell(w):
     side.addWidget(label("LemmeRecall", "brand"))
     side.addWidget(label("记住生活，密码交给这里", "caption"))
     side.addSpacing(16)
-    side.addWidget(button(" 我的保险库", "folder", w.show_vault_manager, "quiet"))
+    w.vault_manager_button = button(" 我的保险库", "folder", w.show_vault_manager, "quiet")
+    side.addWidget(w.vault_manager_button)
     side.addSpacing(6)
     side.addWidget(label("我的密码库", "section"))
     w.navigation = QListWidget()
@@ -133,45 +135,57 @@ def build_shell(w):
     w.trash_button = button(" 回收站", "trash", w.show_trash, "quiet")
     side.addWidget(w.trash_button)
     side.addWidget(button(" 设置", "settings", lambda: w.settings.exec(), "quiet"))
-    w.vault_buttons = []
+    w.vault_buttons = {}
     w.settings = QDialog(w)
-    w.settings.setWindowTitle("设置 · 保险库")
-    w.settings.resize(470, 530)
+    w.settings.setWindowTitle(f"设置 · LemmeRecall v{__version__}")
+    w.settings.resize(500, 570)
     settings = QVBoxLayout(w.settings)
-    settings.setContentsMargins(26, 26, 26, 26)
-    settings.setSpacing(12)
+    settings.setContentsMargins(24, 24, 24, 24)
+    settings.setSpacing(16)
     settings.addWidget(label("设置", "pageTitle"))
-    settings.addWidget(label("保险库", "section"))
-    for text, glyph, callback in [
-        ("创建保险库", "plus", w.create_vault), ("打开 / 解锁保险库", "folder", w.open_vault),
-        ("立即锁定", "lock", w.lock_vault), ("加密备份", "copy", w.backup_vault),
-        ("从备份恢复", "import", w.restore_vault), ("修改主密码", "lock", w.change_password),
+
+    def settings_card(title):
+        card = QFrame()
+        card.setObjectName("card")
+        layout = QVBoxLayout(card)
+        layout.setContentsMargins(16, 16, 16, 16)
+        layout.setSpacing(12)
+        layout.addWidget(label(title, "section"))
+        settings.addWidget(card)
+        return layout
+
+    backup = settings_card("备份与恢复")
+    backup_actions = QHBoxLayout()
+    for key, text, glyph, callback in [
+        ("backup", "加密备份", "copy", w.backup_vault),
+        ("restore", "从备份恢复", "import", w.restore_vault),
     ]:
-        if text == "加密备份":
-            settings.addWidget(label("备份与恢复", "section"))
-        elif text == "修改主密码":
-            settings.addWidget(label("安全", "section"))
         b = button(text, glyph, callback)
-        w.vault_buttons.append(b)
-        if text == "立即锁定":
-            side.addWidget(b)
-        else:
-            settings.addWidget(b)
-    settings.addSpacing(12)
-    settings.addWidget(label("无操作自动锁定", "section"))
-    w.idle_choice = QComboBox()
-    for minutes in (1, 5, 10, 15):
-        w.idle_choice.addItem(f"{minutes} 分钟", minutes * 60)
-    w.idle_choice.setCurrentIndex(1)
-    settings.addWidget(w.idle_choice)
-    settings.addWidget(label("自动锁定设置仅本次运行有效。", "caption"))
-    settings.addWidget(label("界面", "section"))
+        w.vault_buttons[key] = b
+        backup_actions.addWidget(b)
+    backup.addLayout(backup_actions)
+    security = settings_card("安全")
+    change = button("修改主密码", "lock", w.change_password)
+    w.vault_buttons["password"] = change
+    security.addWidget(change)
+    security.addWidget(label("无操作自动锁定", "caption"))
+    w.idle_choice = DurationChoice()
+    security.addWidget(w.idle_choice)
+    w.idle_hint = label("连续 5 分钟无操作后锁定。仅本次运行有效。", "caption")
+    w.idle_hint.setWordWrap(True)
+    w.idle_choice.currentIndexChanged.connect(lambda _: w.idle_hint.setText(
+        f"连续 {w.idle_choice.currentData() // 60} 分钟无操作后锁定。仅本次运行有效。"))
+    security.addWidget(w.idle_hint)
+    interface = settings_card("界面")
     w.reduce_motion = QCheckBox("减少动态效果")
     w.reduce_motion.setChecked(not motion_enabled())
     w.reduce_motion.toggled.connect(set_reduced_motion)
-    settings.addWidget(w.reduce_motion)
-    settings.addWidget(label("关闭颜色过渡，仅本次运行有效。", "caption"))
-    w.settings.resize(470, 680)
+    interface.addWidget(w.reduce_motion)
+    interface.addWidget(label("关闭颜色过渡，仅本次运行有效。", "caption"))
+    settings.addWidget(label(f"LemmeRecall v{__version__}", "caption"))
+    lock = button("立即锁定", "lock", w.lock_vault)
+    w.vault_buttons["lock"] = lock
+    side.addWidget(lock)
     w.vault_label = label("体验模式 · 退出不保存", "caption")
     w.vault_label.setWordWrap(True)
     side.addWidget(w.vault_label)
@@ -199,8 +213,8 @@ def build_shell(w):
     w.session_message = label("体验模式：内容仅保留到退出。创建或打开保险库即可保存。", "muted")
     w.session_message.setWordWrap(True)
     banner.addWidget(w.session_message, 1)
-    banner.addWidget(button("创建", "plus", w.create_vault))
-    banner.addWidget(button("打开 / 解锁", "folder", w.open_vault))
+    w.open_vault_button = button("打开 / 解锁", "folder", w.open_vault)
+    banner.addWidget(w.open_vault_button)
     main.addWidget(w.session_banner)
     splitter = QSplitter()
     splitter.setHandleWidth(14)

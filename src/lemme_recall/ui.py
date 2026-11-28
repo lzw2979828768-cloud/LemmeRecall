@@ -369,8 +369,12 @@ class MainWindow(QMainWindow):
         self.copy_password.setEnabled(bool(entry and entry.record.password not in (None, "")))
         self.delete_button.setEnabled(bool(entry))
         self.trash_button.setEnabled(enabled)
-        for i, button in enumerate(self.vault_buttons):
-            button.setEnabled((not busy if i != 2 else True) and (i < 2 or i == 4 or (isinstance(self.store, VaultStore) and unlocked)))
+        persistent_unlocked = isinstance(self.store, VaultStore) and unlocked
+        self.vault_manager_button.setEnabled(not busy)
+        self.open_vault_button.setEnabled(not busy)
+        for action, button in self.vault_buttons.items():
+            button.setEnabled(persistent_unlocked if action == "lock" else
+                              not busy and (action == "restore" or persistent_unlocked))
 
     def _switch_allowed(self):
         if not isinstance(self.store, VaultStore) and self.store.entries:
@@ -438,12 +442,17 @@ class MainWindow(QMainWindow):
         except ImportProblem as exc:
             QMessageBox.warning(self, "创建失败", str(exc))
 
+    def add_existing_vault(self):
+        """Only the manager's Add Existing action opens a file chooser."""
+        path, _ = QFileDialog.getOpenFileName(self, "添加已有保险库", str(data_root()),
+            "保险库 (*.lmr)", options=QFileDialog.Option.DontUseNativeDialog)
+        if path:
+            return self.open_vault(path)
+
     def open_vault(self, path=None):
-        if not self._switch_allowed():
-            return
         if not path or isinstance(path, bool):
-            path, _ = QFileDialog.getOpenFileName(self, "打开加密保险库", str(data_root()), "保险库 (*.lmr)", options=QFileDialog.Option.DontUseNativeDialog)
-        if not path:
+            return self.show_vault_manager()
+        if not self._switch_allowed():
             return
         password, ok = QInputDialog.getText(self, "解锁保险库", "主密码：", QLineEdit.EchoMode.Password)
         if not ok:

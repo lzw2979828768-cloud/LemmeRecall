@@ -1,5 +1,5 @@
 """原生桌面视觉系统：本地图标、浅色层次和统一组件样式。"""
-from PySide6.QtCore import QByteArray, Qt, QEvent, QRectF, QVariantAnimation, QEasingCurve, QTimer
+from PySide6.QtCore import QByteArray, Qt, QEvent, QRectF, QVariantAnimation, QEasingCurve, QTimer, Signal
 from PySide6.QtGui import QIcon, QPixmap, QColor, QPen
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtGui import QPainter
@@ -99,6 +99,11 @@ QMenu::item { padding: 8px 24px; }
 QMenu::item:selected { background: @selection; color: @accent; }
 QMenu::item:disabled { color: @disabled; }
 QToolTip { background: @text; color: white; border: none; padding: 6px; }
+QRadioButton#duration { background: @surface; color: @secondary; border: 1px solid @border; border-radius: @control_radius; padding: 9px 6px; }
+QRadioButton#duration::indicator { width: 0; height: 0; }
+QRadioButton#duration:hover { background: @hover; border-color: @accent; }
+QRadioButton#duration:checked { background: @selection; color: @accent; border-color: @accent; font-weight: 600; }
+QRadioButton#duration:focus { border: 2px solid @accent; padding: 8px 5px; }
 QCheckBox { spacing: 8px; padding: 4px 0; }
 QCheckBox:focus { color: @accent; }
 """
@@ -110,6 +115,7 @@ for _name, _value in COLORS.items():
 from PySide6.QtWidgets import (
     QApplication, QPushButton, QDialog, QFormLayout, QLabel,
     QGraphicsDropShadowEffect, QScrollArea, QWidget, QVBoxLayout, QLayout,
+    QRadioButton, QButtonGroup, QHBoxLayout,
 )
 
 
@@ -278,3 +284,40 @@ def mark_invalid(editor, invalid):
     editor.setProperty("invalid", invalid)
     editor.style().unpolish(editor)
     editor.style().polish(editor)
+
+
+class DurationChoice(QWidget):
+    """Exclusive, keyboard-accessible duration choices without a popup menu."""
+    currentIndexChanged = Signal(int)
+    minutes = (1, 5, 10, 15)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setAccessibleName("无操作自动锁定时间")
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(8)
+        self.group = QButtonGroup(self)
+        for index, minutes in enumerate(self.minutes):
+            choice = QRadioButton(f"{minutes} 分钟")
+            choice.setObjectName("duration")
+            choice.setAccessibleName(f"无操作 {minutes} 分钟后自动锁定")
+            self.group.addButton(choice, index)
+            layout.addWidget(choice, 1)
+        self.group.button(1).setChecked(True)
+        self.group.idToggled.connect(self._changed)
+
+    def _changed(self, index, checked):
+        if checked:
+            self.currentIndexChanged.emit(index)
+
+    def count(self):
+        return len(self.minutes)
+
+    def currentData(self):
+        return self.minutes[self.group.checkedId()] * 60
+
+    def setCurrentIndex(self, index):
+        button = self.group.button(index)
+        if button is not None:
+            button.setChecked(True)
