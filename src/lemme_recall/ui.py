@@ -190,6 +190,12 @@ class ReviewDialog(QDialog):
                              r.record.username if r.record else "—", r.record.password_status if r.record else "—",
                              "；".join(r.errors) if r.errors else "等待顺序核对") for r in review.rows])
         layout.addWidget(self.preview, 2)
+        self.bulk_add = QPushButton("一键新增剩余记录（不覆盖已有）")
+        self.bulk_add.clicked.connect(self.add_remaining)
+        layout.addWidget(self.bulk_add)
+        bulk_hint = QLabel("批量规则：缺字段也新增；冲突独立保留；完全重复跳过；错误行不导入。最后统一确认保存。")
+        bulk_hint.setWordWrap(True)
+        layout.addWidget(bulk_hint)
         self.explanation = QLabel()
         self.explanation.setWordWrap(True)
         layout.addWidget(self.explanation)
@@ -232,6 +238,7 @@ class ReviewDialog(QDialog):
             self.review.decide(action)
             self.preview.setItem(index, 5, QTableWidgetItem("新增" if action == "add" else "重复，已跳过"))
         self.confirm.setEnabled(self.review.ready)
+        self.bulk_add.setEnabled(not self.review.ready)
         self.target.clear()
         if self.review.ready:
             self.progress.setText("核对完成。" + self.review.summary().summary())
@@ -277,6 +284,20 @@ class ReviewDialog(QDialog):
             self.refresh()
         except ImportProblem as exc:
             QMessageBox.warning(self, "无法继续", str(exc))
+
+    def add_remaining(self):
+        """只处理剩余草稿，保留前面的选择；绝不批量覆盖已有账号。"""
+        try:
+            while not self.review.ready:
+                _, assessment = self.review.current()
+                action = {"duplicate": "skip", "invalid": "exclude"}.get(assessment.kind, "add")
+                index = self.review.position
+                self.review.decide(action)
+                text = {"add": "新增／独立保留", "skip": "重复，已跳过", "exclude": "错误行，未导入"}[action]
+                self.preview.setItem(index, 5, QTableWidgetItem(text))
+            self.refresh()
+        except ImportProblem as exc:
+            QMessageBox.warning(self, "无法批量新增", str(exc))
 
     def commit(self):
         try:

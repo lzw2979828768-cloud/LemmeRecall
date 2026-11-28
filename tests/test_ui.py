@@ -309,3 +309,34 @@ def test_import_auto_new_and_duplicate_stays_draft_until_confirmed(app):
     assert not store.entries
     dialog.confirm.click()
     assert len(store.entries) == 1
+
+@pytest.mark.parametrize('confirm', [False, True])
+def test_bulk_add_csv_incomplete_conflict_duplicate_and_invalid(app, confirm):
+    store = MemoryStore()
+    existing = validate(1, dict(name='已有账号', url='https://same.example', username='demo', password='DEMO_OLD'))
+    seed = store.begin((existing,), '虚构样本')
+    seed.decide('add')
+    seed.commit(confirmed=True)
+    original = dict(store.entries)
+    source = parse_bytes(('name,url,username,password\n'
+        '缺少用户名,https://missing.example,,DEMO_ONLY\n'
+        '冲突账号,https://same.example,demo,DEMO_NEW\n'
+        '冲突账号,https://same.example,demo,DEMO_NEW\n'
+        ',,demo,DEMO_INVALID\n'
+        '普通账号,https://new.example,demo,DEMO_ONLY\n').encode(), 'csv')
+    mapping = MappingDialog(source)
+    mapping.preview()
+    dialog = ReviewDialog(store.begin(mapping.rows, '虚构 CSV'))
+    assert dialog.bulk_add.isEnabled() and not dialog.confirm.isEnabled()
+    dialog.bulk_add.click()
+    result = dialog.review.summary()
+    assert (result.added, result.updated, result.skipped, result.excluded) == (3, 0, 1, 1)
+    assert dict(store.entries) == original
+    assert dialog.confirm.isEnabled() and not dialog.bulk_add.isEnabled()
+    if confirm:
+        dialog.confirm.click()
+        assert len(store.entries) == 4
+        assert all(store.entries[key] == entry for key, entry in original.items())
+    else:
+        dialog.reject()
+        assert dict(store.entries) == original
