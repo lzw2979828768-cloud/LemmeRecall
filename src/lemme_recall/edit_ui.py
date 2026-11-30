@@ -6,6 +6,7 @@ from PySide6.QtWidgets import (
 
 from .appearance import Button as QPushButton, DesignDialog as QDialog, error_label
 
+from .generator_ui import password_row
 from .application import EntryEdit, incomplete
 from .domain import FIELDS, LABELS, ImportProblem
 
@@ -36,7 +37,7 @@ class EditDialog(QDialog):
                 if key == "password":
                     editor.setEchoMode(QLineEdit.EchoMode.Password)
             self.inputs[key] = editor
-            form.addRow(("分类（每行一个）" if key == "tags" else LABELS[key]), editor)
+            form.addRow(("分类（每行一个）" if key == "tags" else LABELS[key]), password_row(self, editor) if key == "password" else editor)
             editor.textChanged.connect(self.invalidate)
         self.missing = QCheckBox("尚未设置密码")
         self.missing.setChecked(self.original.password is None)

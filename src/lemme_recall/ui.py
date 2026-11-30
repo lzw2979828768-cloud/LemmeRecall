@@ -1,4 +1,5 @@
 """中文桌面原型：内存演示与本地加密保险库。"""
+from .generator_ui import password_row
 
 from PySide6.QtCore import QThread, Signal, Qt
 from uuid import uuid4
@@ -156,7 +157,7 @@ class ManualDialog(QDialog):
             if key == "password":
                 editor.setEchoMode(QLineEdit.EchoMode.Password)
             self.inputs[key] = editor
-            form.addRow(("分类（分号分隔）" if key == "tags" else LABELS[key]), editor)
+            form.addRow(("分类（分号分隔）" if key == "tags" else LABELS[key]), password_row(self, editor) if key == "password" else editor)
         self.missing = QCheckBox("尚未设置密码")
         self.missing.toggled.connect(lambda checked: self.inputs["password"].setDisabled(checked))
         form.addRow(self.missing)
@@ -334,10 +335,11 @@ class ReviewDialog(QDialog):
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, catalog=None):
+    def __init__(self, catalog=None, preferences=None):
         super().__init__()
         self.store = MemoryStore()
         self.catalog = catalog
+        self.preferences = preferences
         self.current_vault_name = "保险库"
         self._jobs = 0
         self._lock_pending = False
@@ -351,7 +353,53 @@ class MainWindow(QMainWindow):
         self.idle_guard = IdleGuard(self, self.lock_vault,
             lambda: isinstance(self.store, VaultStore) and not self.store.locked and not self._locked_view)
         self.idle_choice.currentIndexChanged.connect(lambda: self.idle_guard.set_seconds(self.idle_choice.currentData()))
+        if preferences is not None:
+            saved = preferences.values
+            self.idle_choice.setCurrentIndex((60, 300, 600, 900).index(saved.get("idle_seconds", 300)))
+            self.reduce_motion.setChecked(saved.get("reduce_motion", False))
+            if "window_size" in saved:
+                available = self.screen().availableGeometry()
+                self.resize(min(saved["window_size"][0], available.width()), min(saved["window_size"][1], available.height()))
+            if "splitter_sizes" in saved:
+                self.content_splitter.setSizes(saved["splitter_sizes"])
+            if preferences.error:
+                self.status.setText(preferences.error)
+                self.preference_notice.setText(preferences.error)
+        self.idle_guard.set_seconds(self.idle_choice.currentData())
+        self.idle_choice.currentIndexChanged.connect(self.save_preferences)
+        self.reduce_motion.toggled.connect(self.save_preferences)
         self.set_actions()
+
+    def save_preferences(self, *args):
+        if self.preferences is None:
+            return
+        size = self.normalGeometry().size() if self.isMaximized() else self.size()
+        try:
+            self.preferences.update(idle_seconds=self.idle_choice.currentData(),
+                reduce_motion=self.reduce_motion.isChecked(), window_size=[size.width(), size.height()],
+                splitter_sizes=self.content_splitter.sizes())
+            self.preference_notice.clear()
+        except ImportProblem as exc:
+            self.preference_notice.setText(str(exc))
+            self.status.setText(str(exc))
+
+    def show_history(self):
+        from .history_ui import HistoryDialog
+        row = self.accounts.currentRow()
+        if self._locked_view or not 0 <= row < len(self.visible_ids):
+            return
+        try:
+            dialog = HistoryDialog(self.store, self.visible_ids[row], self)
+        except ImportProblem as exc:
+            self.status.setText(str(exc))
+            return
+        try:
+            if dialog.exec() == QDialog.DialogCode.Accepted:
+                self.refresh_accounts()
+                self.status.setText("账号历史已恢复，恢复前内容已保留。" if dialog.changed else "内容相同，无需恢复。")
+        finally:
+            dialog.clear_sensitive()
+            dialog.deleteLater()
 
     def set_actions(self):
         from .shell import refresh_vault_identity
@@ -368,6 +416,7 @@ class MainWindow(QMainWindow):
         self.copy_user.setEnabled(bool(entry and entry.record.username))
         self.copy_password.setEnabled(bool(entry and entry.record.password not in (None, "")))
         self.delete_button.setEnabled(bool(entry))
+        self.history_button.setEnabled(bool(entry))
         self.trash_button.setEnabled(enabled)
         persistent_unlocked = isinstance(self.store, VaultStore) and unlocked
         self.vault_manager_button.setEnabled(not busy)
@@ -798,6 +847,7 @@ class MainWindow(QMainWindow):
             if answer != QMessageBox.StandardButton.Yes:
                 event.ignore()
                 return
+        self.save_preferences()
         self.clipboard_guard.clear_owned()
         self.idle_guard.timer.stop()
         event.accept()
