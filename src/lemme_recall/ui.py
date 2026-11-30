@@ -1,7 +1,7 @@
 """中文桌面原型：内存演示与本地加密保险库。"""
 from .generator_ui import password_row
 
-from PySide6.QtCore import QThread, Signal, Qt
+from PySide6.QtCore import QThread, Signal, Qt, QItemSelectionModel
 from uuid import uuid4
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QDialog,
@@ -140,8 +140,10 @@ class MappingDialog(QDialog):
 
 
 class ManualDialog(QDialog):
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, default_categories=()):
         super().__init__(parent)
+        self.default_categories = tuple(default_categories)
+        self.initial_categories_text = ";".join(self.default_categories)
         self.setWindowTitle("新增账号")
         self.resize(560, 470)
         self.row = None
@@ -154,6 +156,7 @@ class ManualDialog(QDialog):
                 editor.setMaximumHeight(90)
             if key == "tags":
                 editor.setPlaceholderText("例如：工作;学习，可自定义")
+                editor.setText(self.initial_categories_text)
             if key == "password":
                 editor.setEchoMode(QLineEdit.EchoMode.Password)
             self.inputs[key] = editor
@@ -176,7 +179,8 @@ class ManualDialog(QDialog):
 
     def preview(self):
         values = {k: edit.toPlainText() if isinstance(edit, QPlainTextEdit) else edit.text() for k, edit in self.inputs.items()}
-        values["tags"] = values["tags"].split(";") if values["tags"] else []
+        values["tags"] = (list(self.default_categories) if values["tags"] == self.initial_categories_text
+                          else values["tags"].split(";") if values["tags"] else [])
         if self.missing.isChecked():
             values["password"] = None
         self.row = validate(1, values)
@@ -402,6 +406,15 @@ class MainWindow(QMainWindow):
             dialog.deleteLater()
             self.refresh_accounts()
 
+    def new_category(self):
+        self.management_dialog("NewCategoryDialog")
+
+    def assign_categories(self):
+        ids = [self.visible_ids[index.row()] for index in self.accounts.selectionModel().selectedRows()
+               if index.row() < len(self.visible_ids)]
+        if ids:
+            self.management_dialog("AssignCategoriesDialog", ids)
+
     def manage_categories(self):
         self.management_dialog("CategoriesDialog")
 
@@ -445,6 +458,8 @@ class MainWindow(QMainWindow):
         busy = bool(self._jobs or (self.worker and self.worker.isRunning()))
         unlocked = not getattr(self.store, "locked", False) and not self._locked_view
         enabled = not busy and unlocked
+        self.new_category_button.setEnabled(enabled)
+        self.assign_categories_button.setEnabled(enabled and bool(self.accounts.selectionModel().selectedRows()))
         self.categories_button.setEnabled(enabled)
         self.export_button.setEnabled(enabled)
         self.batch_button.setEnabled(enabled and bool(self.accounts.selectionModel().selectedRows()))
@@ -595,6 +610,10 @@ class MainWindow(QMainWindow):
                 if isinstance(widget, (QLineEdit, QPlainTextEdit, QLabel, QComboBox)):
                     widget.blockSignals(True)
                     widget.clear()
+                elif isinstance(widget, QCheckBox):
+                    widget.blockSignals(True)
+                    widget.setText("")
+                    widget.setChecked(False)
                 elif isinstance(widget, QListWidget):
                     widget.blockSignals(True)
                     widget.clear()
@@ -745,6 +764,8 @@ class MainWindow(QMainWindow):
             self.set_actions()
             return
         row = self.accounts.currentRow()
+        selected_ids = {self.visible_ids[index.row()] for index in self.accounts.selectionModel().selectedRows()
+                        if index.row() < len(self.visible_ids)}
         selected = self.visible_ids[row] if 0 <= row < len(self.visible_ids) else None
         from .shell import refresh_navigation, show_details
         refresh_navigation(self)
@@ -758,8 +779,14 @@ class MainWindow(QMainWindow):
         fill(self.accounts, [(f"{e.name or e.url or '未命名账号'}\n{e.username or '未填写用户名'}",) for e in rows])
         self.accounts.clearSelection()
         self.accounts.setCurrentCell(-1, -1)
+        for index, entry_id in enumerate(self.visible_ids):
+            if entry_id in selected_ids:
+                self.accounts.selectionModel().select(self.accounts.model().index(index, 0),
+                    QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows)
         if selected in self.visible_ids:
-            self.accounts.selectRow(self.visible_ids.index(selected))
+            self.accounts.selectionModel().setCurrentIndex(
+                self.accounts.model().index(self.visible_ids.index(selected), 0),
+                QItemSelectionModel.SelectionFlag.NoUpdate)
         self.accounts.blockSignals(False)
         if selected not in self.visible_ids and rows:
             self.accounts.selectRow(0)
@@ -793,7 +820,9 @@ class MainWindow(QMainWindow):
         dialog.deleteLater()
 
     def add_manual(self):
-        dialog = ManualDialog(self)
+        current = self.navigation.currentItem()
+        category = current.data(Qt.ItemDataRole.UserRole) if current else None
+        dialog = ManualDialog(self, default_categories=(category,) if category else ())
         if dialog.exec() == QDialog.DialogCode.Accepted:
             review = self.store.begin((dialog.row,), "手动录入")
             _, assessment = review.current()

@@ -1,12 +1,13 @@
 """Rounded, revision-bound organization, backup and transfer dialogs."""
 from datetime import datetime
 from pathlib import Path
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QRectF, QSize, QPointF
+from PySide6.QtGui import QPainter, QColor, QPen
 from PySide6.QtWidgets import (QVBoxLayout, QHBoxLayout, QLineEdit, QListWidget,
-    QFileDialog, QMessageBox, QAbstractItemView)
-from .appearance import DesignDialog, RoundedComboBox, error_label
+    QFileDialog, QMessageBox, QAbstractItemView, QCheckBox, QScrollArea, QWidget, QFrame)
+from .appearance import DesignDialog, RoundedComboBox, error_label, COLORS, RADIUS
 from .shell import button, label, NavigationDelegate
-from .application import OrganizationEdit
+from .application import OrganizationEdit, CategoryAssignment
 from .domain import ImportProblem
 from .vault import VaultStore
 
@@ -49,6 +50,145 @@ class ManagedDialog(DesignDialog):
             return False
 
 
+class NewCategoryDialog(ManagedDialog):
+    def __init__(self, owner):
+        super().__init__(owner, "新建分类", "分类创建后会直接出现在左侧，暂时没有账号也会保留。")
+        self.resize(440, 250)
+        self.edit = OrganizationEdit(self.store)
+        self.created = None
+        self.name = QLineEdit()
+        self.name.setMaxLength(80)
+        self.name.setPlaceholderText("例如：工作、学习、个人")
+        self.name.setAccessibleName("新分类名称")
+        self.body.addWidget(label("分类名称", "section"))
+        self.body.addWidget(self.name)
+        actions = QHBoxLayout()
+        actions.addWidget(button("取消", "arrow", self.reject))
+        save = button("创建分类", "plus", self.save, "primary")
+        save.setDefault(True)
+        actions.addWidget(save)
+        self.body.addLayout(actions)
+        self.name.setFocus()
+
+    def save(self):
+        name = self.name.text().strip()
+        if self.perform(lambda: self.edit.commit("create", target=name)):
+            self.created = name
+            self.accept()
+
+
+class CategoryCheckBox(QCheckBox):
+    """Keep native check state, keyboard and accessibility with a legible indicator."""
+    def sizeHint(self):
+        return QSize(self.fontMetrics().horizontalAdvance(self.text().replace("&&", "&")) + 48, 40)
+
+    def minimumSizeHint(self):
+        return QSize(100, 40)
+
+    def hitButton(self, pos):
+        return self.rect().contains(pos)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        row = QRectF(self.rect()).adjusted(1, 1, -1, -1)
+        painter.setPen(QPen(QColor(COLORS["accent"]), 1) if self.hasFocus() else Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(COLORS["hover"] if self.underMouse() else COLORS["surface"]))
+        painter.drawRoundedRect(row, RADIUS["control"], RADIUS["control"])
+        box = QRectF(10, (self.height() - 18) / 2, 18, 18)
+        state = self.checkState()
+        active = state != Qt.CheckState.Unchecked
+        painter.setPen(QPen(QColor(COLORS["accent"] if active else COLORS["input_border"]), 1.2))
+        painter.setBrush(QColor(COLORS["accent"] if active else COLORS["surface"]))
+        painter.drawRoundedRect(box, 5, 5)
+        if active:
+            painter.setPen(QPen(QColor(COLORS["surface"]), 2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            y = box.center().y()
+            if state == Qt.CheckState.PartiallyChecked:
+                painter.drawLine(QPointF(15, y), QPointF(23, y))
+            else:
+                painter.drawLine(QPointF(14, y), QPointF(18, y + 4))
+                painter.drawLine(QPointF(18, y + 4), QPointF(24, y - 4))
+        painter.setFont(self.font())
+        painter.setPen(QColor(COLORS["text"]))
+        rect = row.adjusted(38, 0, -8, 0)
+        text = painter.fontMetrics().elidedText(self.text().replace("&&", "&"), Qt.TextElideMode.ElideRight, int(rect.width()))
+        painter.drawText(rect, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, text)
+
+
+class AssignCategoriesDialog(ManagedDialog):
+    def __init__(self, owner, ids):
+        super().__init__(owner, "设置账号分类", f"已选择 {len(ids)} 个账号。勾选添加分类，取消勾选移除分类；未调整的分类保持原样。")
+        self.resize(540, 480)
+        self.assignment = CategoryAssignment(self.store, ids)
+        self.changed = False
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("查找分类")
+        self.search.setAccessibleName("查找分类")
+        self.body.addWidget(self.search)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        content = QFrame()
+        content.setObjectName("card")
+        choices = QVBoxLayout(content)
+        choices.setContentsMargins(16, 12, 16, 12)
+        self.checks, self.initial = {}, {}
+        for category in self.store.categories:
+            count = sum(category in self.store.entries[key].record.tags for key in ids)
+            state = Qt.CheckState.Checked if count == len(ids) else Qt.CheckState.PartiallyChecked if count else Qt.CheckState.Unchecked
+            check = CategoryCheckBox(category.replace("&", "&&"))
+            check.setToolTip(category)
+            check.setAccessibleName(category)
+            check.setMinimumHeight(36)
+            check.setTristate(state == Qt.CheckState.PartiallyChecked)
+            check.setCheckState(state)
+            if state == Qt.CheckState.PartiallyChecked:
+                check.setToolTip("部分账号已有此分类；保持横线不改变，勾选添加到全部，取消勾选从全部移除")
+            self.checks[category], self.initial[category] = check, state
+            choices.addWidget(check)
+        self.empty = label("还没有分类，请先点击左侧分类标题旁的 ＋ 新建。" if not self.checks else "没有匹配的分类", "muted")
+        self.empty.setWordWrap(True)
+        choices.addWidget(self.empty)
+        self.empty.setVisible(not self.checks)
+        choices.addStretch()
+        scroll.setWidget(content)
+        self.body.addWidget(scroll, 1)
+        if len(ids) > 1:
+            hint = label("横线表示仅部分账号属于此分类；不调整时保留各自归属。", "caption")
+            hint.setWordWrap(True)
+            self.body.addWidget(hint)
+        actions = QHBoxLayout()
+        actions.addWidget(button("取消", "arrow", self.reject))
+        actions.addStretch()
+        self.save_button = button("保存分类", "tag", self.save, "primary")
+        self.save_button.setEnabled(bool(self.checks))
+        actions.addWidget(self.save_button)
+        self.body.addLayout(actions)
+        self.search.textChanged.connect(self.filter)
+
+    def filter(self, query):
+        matches = 0
+        for name, check in self.checks.items():
+            visible = query.casefold() in name.casefold()
+            check.setVisible(visible)
+            matches += visible
+        self.empty.setVisible(not matches)
+
+    def save(self):
+        add, remove = [], []
+        for name, check in self.checks.items():
+            state = check.checkState()
+            if state == self.initial[name] or state == Qt.CheckState.PartiallyChecked:
+                continue
+            (add if state == Qt.CheckState.Checked else remove).append(name)
+        def commit():
+            self.changed = self.assignment.commit(add=add, remove=remove)
+        if self.perform(commit):
+            self.owner.status.setText("分类已保存，其他分类保持不变。" if self.changed else "分类未变化。")
+            self.accept()
+
+
 class CategoriesDialog(ManagedDialog):
     def __init__(self, owner):
         super().__init__(owner, "管理分类", "空分类也会保留。删除分类只移除当前账号上的对应标签，不删除账号；历史和回收站保留原内容。")
@@ -86,7 +226,7 @@ class CategoriesDialog(ManagedDialog):
 
 class BatchDialog(ManagedDialog):
     def __init__(self, owner, ids):
-        super().__init__(owner, "批量管理账号", f"已选择 {len(ids)} 个账号。移动分类将替换这些账号的全部现有分类，旧分类保留在账号历史中。")
+        super().__init__(owner, "批量管理账号", f"已选择 {len(ids)} 个账号。替换分类将清除这些账号的现有分类，再设置为目标分类，旧分类保留在账号历史中。")
         self.resize(560, 320)
         self.ids = tuple(ids)
         self.edit = OrganizationEdit(self.store)
@@ -100,7 +240,7 @@ class BatchDialog(ManagedDialog):
         actions = QHBoxLayout()
         actions.addWidget(button("移入回收站", "trash", lambda: self.change("trash"), "danger"))
         actions.addStretch()
-        actions.addWidget(button("移动分类", "folder", lambda: self.change("move"), "primary"))
+        actions.addWidget(button("替换全部分类", "folder", lambda: self.change("move"), "primary"))
         self.body.addLayout(actions)
 
     def change(self, action):

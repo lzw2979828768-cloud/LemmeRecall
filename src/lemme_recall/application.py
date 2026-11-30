@@ -315,3 +315,32 @@ class OrganizationEdit:
         if action in ("create", "rename"):
             categories.add(target)
         store.apply(draft, self.revision, str(uuid4()), categories=sorted(categories))
+
+
+class CategoryAssignment:
+    """Apply only explicitly changed memberships, preserving mixed selections."""
+    def __init__(self, store, ids):
+        self.store, self.ids = store, tuple(dict.fromkeys(ids))
+        self.revision = store.revision
+
+    def commit(self, *, add=(), remove=()):
+        store = self.store
+        if getattr(store, "locked", False) or store.revision != self.revision:
+            raise ImportProblem("资料已变化或保险库已锁定，请重新选择账号")
+        if not self.ids or any(key not in store.entries for key in self.ids):
+            raise ImportProblem("账号已变化，请重新选择")
+        add, remove = set(add), set(remove)
+        if add & remove or not (add | remove) <= set(store.categories):
+            raise ImportProblem("分类已变化，请重新打开分类面板")
+        draft = dict(store.entries)
+        changed = False
+        for key in self.ids:
+            old = draft[key]
+            tags = tuple(t for t in old.record.tags if t not in remove)
+            tags += tuple(sorted(add - set(tags)))
+            if tags != old.record.tags:
+                draft[key] = replace(old, record=replace(old.record, tags=tags), history=old.history + (old.record,))
+                changed = True
+        if changed:
+            store.apply(draft, self.revision, str(uuid4()), categories=store.categories)
+        return changed
