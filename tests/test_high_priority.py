@@ -205,3 +205,31 @@ def test_system_event_locks_and_clears_new_dialogs(tmp_path, qt_application_life
     assert not window.detail_fields["password"].text()
     assert not window.clipboard_guard.owns()
     window.close()
+
+
+def test_history_rounded_popup_keyboard_selection_and_cleanup(qt_application_lifetime):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    store = MemoryStore()
+    key = seed(store)
+    change(store, key)
+    edit = EntryEdit(store, key)
+    edit.commit(dict(asdict(edit.original.record), notes="第三版"), confirmed=True, resolve_review=True)
+    dialog = HistoryDialog(store, key)
+    dialog.show()
+    dialog.reveal.setChecked(True)
+    dialog.choice.showPopup()
+    menu = dialog.choice.popup_menu
+    QTest.qWait(30)
+    assert menu.grab().toImage().pixelColor(0, 0).alpha() == 0
+    QTest.keyClick(menu, Qt.Key.Key_Down)
+    QTest.keyClick(menu, Qt.Key.Key_Return)
+    assert dialog.choice.currentData() == 0
+    assert not dialog.reveal.isChecked()
+    assert "FICTIONAL" not in dialog.comparison.item(3, 2).text()
+    dialog.choice.showPopup()
+    QTest.keyClick(menu, Qt.Key.Key_Escape)
+    assert dialog.isVisible() and dialog.choice.currentData() == 0
+    dialog.choice.showPopup()
+    dialog.reject()
+    assert not menu.isVisible() and not dialog.versions

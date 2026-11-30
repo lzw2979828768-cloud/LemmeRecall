@@ -113,7 +113,7 @@ for _name, _value in COLORS.items():
 from PySide6.QtWidgets import (
     QApplication, QPushButton, QDialog, QFormLayout, QLabel,
     QGraphicsDropShadowEffect, QScrollArea, QWidget, QVBoxLayout, QLayout,
-    QRadioButton, QButtonGroup, QHBoxLayout, QMenu,
+    QRadioButton, QButtonGroup, QHBoxLayout, QMenu, QComboBox,
 )
 
 
@@ -356,3 +356,29 @@ class RoundedMenu(QMenu):
         painter.drawRoundedRect(QRectF(self.rect()).adjusted(.5, .5, -.5, -.5), RADIUS["card"], RADIUS["card"])
         painter.end()
         super().paintEvent(event)
+
+
+class RoundedComboBox(QComboBox):
+    """Keep combobox selection semantics while replacing its native square popup."""
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.popup_menu = RoundedMenu(self)
+        self.popup_menu.aboutToHide.connect(super().hidePopup)
+
+    def showPopup(self):
+        if not self.count():
+            return
+        menu = self.popup_menu
+        menu.clear()
+        for index in range(self.count()):
+            action = menu.addAction(self.itemText(index))
+            action.setCheckable(True)
+            action.setChecked(index == self.currentIndex())
+            action.triggered.connect(lambda checked=False, row=index: self.setCurrentIndex(row))
+        menu.setMinimumWidth(self.width())
+        menu.popup(self.mapToGlobal(self.rect().bottomLeft()))
+        menu.setActiveAction(menu.actions()[self.currentIndex()])
+
+    def hidePopup(self):
+        self.popup_menu.hide()
+        super().hidePopup()

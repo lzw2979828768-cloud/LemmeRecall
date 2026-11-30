@@ -1,7 +1,7 @@
 """Single-entry history restore reuses the normal revision-checked edit transaction."""
 from dataclasses import asdict
 from PySide6.QtWidgets import QVBoxLayout, QHBoxLayout, QLabel, QComboBox, QCheckBox, QMessageBox
-from .appearance import DesignDialog, Button, error_label
+from .appearance import DesignDialog, Button, error_label, RoundedComboBox
 from .application import EntryEdit, incomplete
 from .domain import FIELDS, LABELS, ImportProblem
 
@@ -19,7 +19,7 @@ class HistoryDialog(DesignDialog):
         note = QLabel("按保存顺序显示旧版本。只恢复此账号；当前内容会保留为新历史。")
         note.setWordWrap(True)
         layout.addWidget(note)
-        self.choice = QComboBox()
+        self.choice = RoundedComboBox()
         self.choice.setAccessibleName("历史版本")
         for i in reversed(range(len(self.versions))):
             self.choice.addItem(f"历史版本 {i+1}" + (" · 最近一次修改前" if i == len(self.versions)-1 else ""), i)
@@ -87,6 +87,7 @@ class HistoryDialog(DesignDialog):
         self.accept()
 
     def clear_sensitive(self):
+        self.choice.hidePopup()
         self.reveal.blockSignals(True)
         self.reveal.setChecked(False)
         self.versions = ()
