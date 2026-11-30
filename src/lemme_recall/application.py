@@ -131,7 +131,12 @@ def trim_trash(entries):
 class MemoryStore:
     def __init__(self):
         self._entries = {}
+        self._categories = ()
         self.revision = 0
+
+    @property
+    def categories(self):
+        return tuple(sorted(set(self._categories) | {t for e in self.entries.values() for t in e.record.tags if t}))
 
     @property
     def entries(self):
@@ -144,10 +149,12 @@ class MemoryStore:
     def begin(self, rows: tuple[Candidate, ...], source: str):
         return Review(self, rows, source)
 
-    def apply(self, entries, expected_revision, batch_id):
+    def apply(self, entries, expected_revision, batch_id, *, categories=None):
         if self.revision != expected_revision:
             raise ImportProblem("资料已变化，请重新核对")
         self._entries = trim_trash({**self.trash, **entries})
+        if categories is not None:
+            self._categories = tuple(categories)
         self.revision += 1
 
 
@@ -261,3 +268,50 @@ class Review:
         self.cancelled = True
         self._draft.clear()
         self.rows = ()
+
+
+class OrganizationEdit:
+    """One revision-bound transaction for category and batch operations."""
+    def __init__(self, store):
+        self.store = store
+        self.revision = store.revision
+
+    def commit(self, action, *, name="", target="", ids=()):
+        store = self.store
+        if getattr(store, "locked", False) or store.revision != self.revision:
+            raise ImportProblem("资料已变化或保险库已锁定，请重新核对")
+        categories = set(store.categories)
+        draft = dict(store.entries)
+        target = target.strip()
+        if action in ("create", "rename"):
+            if not target or len(target) > 80 or any(c in target for c in "\n\r\x00"):
+                raise ImportProblem("分类名称需为 1–80 个字符，不能包含换行")
+            if target in categories or target in ("全部账号", "默认分组"):
+                raise ImportProblem("分类名称已存在或为系统保留名称")
+        if action in ("rename", "remove") and name not in categories:
+            raise ImportProblem("分类已变化，请重新选择")
+        if action in ("move", "trash"):
+            ids = set(ids)
+            if not ids or not ids <= draft.keys():
+                raise ImportProblem("请重新选择需要处理的账号")
+            if action == "move" and target and target not in categories:
+                raise ImportProblem("目标分类不存在")
+        elif action in ("rename", "remove"):
+            ids = {k for k, e in draft.items() if name in e.record.tags}
+        elif action != "create":
+            raise ImportProblem("不支持的分类操作")
+        for key in ids:
+            old = draft[key]
+            if action == "trash":
+                draft[key] = replace(old, deleted_at=datetime.now(timezone.utc).isoformat())
+            else:
+                tags = ((target,) if target else ()) if action == "move" else tuple(
+                    target if t == name else t for t in old.record.tags if t != name or action == "rename")
+                record = replace(old.record, tags=tuple(dict.fromkeys(tags)))
+                if record != old.record:
+                    draft[key] = replace(old, record=record, history=old.history + (old.record,))
+        if action in ("rename", "remove"):
+            categories.remove(name)
+        if action in ("create", "rename"):
+            categories.add(target)
+        store.apply(draft, self.revision, str(uuid4()), categories=sorted(categories))

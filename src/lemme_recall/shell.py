@@ -164,8 +164,8 @@ def build_shell(w):
     w.navigation.setItemDelegate(NavigationDelegate(w.navigation))
     w.navigation.setMouseTracking(True)
     side.addWidget(w.navigation, 1)
-    tip = label("在账号编辑中填写分类\n即可出现在这里", "caption")
-    side.addWidget(tip)
+    w.categories_button = button(" 管理分类", "tag", w.manage_categories, "quiet")
+    side.addWidget(w.categories_button)
     w.trash_button = button(" 回收站", "trash", w.show_trash, "quiet")
     side.addWidget(w.trash_button)
     side.addWidget(button(" 设置", "settings", lambda: w.settings.exec(), "quiet"))
@@ -191,13 +191,15 @@ def build_shell(w):
     backup = settings_card("备份与恢复")
     backup_actions = QHBoxLayout()
     for key, text, glyph, callback in [
-        ("backup", "加密备份", "copy", w.backup_vault),
+        ("backup", "备份管理", "copy", w.manage_backups),
         ("restore", "从备份恢复", "import", w.restore_vault),
     ]:
         b = button(text, glyph, callback)
         w.vault_buttons[key] = b
         backup_actions.addWidget(b)
     backup.addLayout(backup_actions)
+    w.export_button = button("导出与迁移", "copy", w.export_data)
+    backup.addWidget(w.export_button)
     security = settings_card("安全")
     change = button("修改主密码", "lock", w.change_password)
     w.vault_buttons["password"] = change
@@ -271,9 +273,11 @@ def build_shell(w):
     left.addWidget(w.search)
     w.result_count = label("0 个账号", "caption")
     left.addWidget(w.result_count)
+    w.batch_button = button("批量管理 · Ctrl / Shift 多选", "more", w.manage_batch)
+    left.addWidget(w.batch_button)
     # 只显示两行摘要；沿用表格的稳定行选择和键盘导航。
     w.accounts = table(["账号"])
-    w.accounts.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+    w.accounts.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
     w.accounts.horizontalHeader().hide()
     w.accounts.setShowGrid(False)
     w.accounts.setObjectName("accounts")
@@ -364,6 +368,10 @@ def build_shell(w):
     w.status = NoticeLabel()
     w.status.setWordWrap(True)
     main.addWidget(w.status)
+    w.backup_notice = label("", "error")
+    w.backup_notice.setWordWrap(True)
+    w.backup_notice.hide()
+    main.addWidget(w.backup_notice)
     shell.addLayout(main, 1)
     refresh_navigation(w)
     w.navigation.currentRowChanged.connect(w.refresh_accounts)
@@ -375,7 +383,7 @@ def build_shell(w):
 def refresh_navigation(w):
     current = w.navigation.currentItem()
     category = current.data(Qt.ItemDataRole.UserRole) if current else None
-    tags = sorted({tag for e in w.store.entries.values() for tag in e.record.tags}) if not w._locked_view else []
+    tags = list(w.store.categories) if not w._locked_view else []
     choices = [("全部账号", None), ("默认分组", "")] + [(tag, tag) for tag in tags]
     w.navigation.blockSignals(True)
     w.navigation.clear()

@@ -70,7 +70,12 @@ def _decode(blob, password=None, key=None):
 
 
 def _validate_state(state):
-    if not isinstance(state, dict) or type(state.get("schema_version")) is not int or state["schema_version"] not in (1, 2):
+    if not isinstance(state, dict) or type(state.get("schema_version")) is not int or state["schema_version"] not in (1, 2, 3):
+        raise ValueError()
+    categories = state.get("categories", [])
+    if not isinstance(categories, list) or any(not isinstance(t, str) or not t for t in categories):
+        raise ValueError()
+    if type(state.get("backup_keep", 0)) is not int or state.get("backup_keep", 0) not in (0, 5, 10, 30):
         raise ValueError()
     UUID(state["vault_id"])
     if type(state["revision"]) is not int or state["revision"] < 0:
@@ -177,6 +182,9 @@ class VaultStore(MemoryStore):
         self.vault_id = state["vault_id"]
         self.session_id = str(uuid4())
         self._state = state
+        self._categories = tuple(state.get("categories", ()))
+        self.backup_warning = ""
+        self.backup_exclusions = None
         self._header, self._key = header, key
         self._entries = _entries(state)
         self.revision = state["revision"]
@@ -247,6 +255,7 @@ class VaultStore(MemoryStore):
         self.locked = True
         self._key = None
         self._state = None
+        self._categories = ()
         self._entries.clear()
         self.revision += 1  # 使先前创建的预览失效。
 
@@ -330,7 +339,7 @@ class VaultStore(MemoryStore):
     @synchronized
     def _save(self, state, *, header=None):
         self._check()
-        state = dict(state, schema_version=2,
+        state = dict(state, schema_version=max(2, state["schema_version"]),
                      entries=[asdict(e) for e in trim_trash(_entries(state)).values()])
         next_header = self._header if header is None else header
         blob = _encode(state, next_header, self._key)
@@ -347,18 +356,26 @@ class VaultStore(MemoryStore):
         except (OSError, Timeout):
             raise ImportProblem("保存失败：备份或写入未完成，原保险库保持不变") from None
         self._state, self._entries = state, entries
+        self._categories = tuple(state.get("categories", ()))
         self._header = next_header
         self.revision = state["revision"]
         self._fingerprint = hashlib.sha256(blob).digest()
+        self.backup_warning = ""
+        try:
+            self.prune_backups()
+        except (ImportProblem, OSError):
+            self.backup_warning = "资料已保存，但自动备份清理未完成；请在备份管理中检查。"
 
     @synchronized
-    def apply(self, entries, expected_revision, batch_id):
+    def apply(self, entries, expected_revision, batch_id, *, categories=None):
         self._check()
         if expected_revision != self.revision:
             raise ImportProblem("资料已变化，请重新核对")
         state = dict(self._state, revision=self.revision + 1,
                      entries=[asdict(e) for e in {**self.trash, **entries}.values()],
                      batches=self._state["batches"] + [batch_id])
+        if categories is not None:
+            state.update(schema_version=3, categories=list(categories))
         self._save(state)
 
     @synchronized
@@ -394,3 +411,74 @@ class VaultStore(MemoryStore):
         _decode(self._disk(), password=old_password)
         header, _ = _header(new_password, self._key)
         self._save(dict(self._state, revision=self.revision + 1), header=header)
+
+
+    @property
+    def backup_keep(self):
+        return self._state.get("backup_keep", 0) if self._state else 0
+
+    @synchronized
+    def set_backup_keep(self, keep, expected_revision):
+        self._check()
+        if type(keep) is not int or keep not in (0, 5, 10, 30) or expected_revision != self.revision:
+            raise ImportProblem("设置已过期，请重新核对")
+        self._save(dict(self._state, schema_version=3, backup_keep=keep, revision=self.revision + 1))
+
+    def _excluded_backups(self):
+        if self.backup_exclusions:
+            return self.backup_exclusions()
+        from .catalog import VaultCatalog
+        return VaultCatalog().entries()
+
+    @synchronized
+    def list_backups(self):
+        plan = self.deletion_plan(excluded=self._excluded_backups())
+        automatic = (self.path.parent / "备份").resolve()
+        manual = self._registered_backups(self.path)
+        return sorted([(p, digest, Path(p).stat().st_mtime, Path(p).stat().st_size,
+                        p not in manual and Path(p).parent.resolve() == automatic and Path(p).name.startswith("备份_"))
+                       for p, digest in plan.backups], key=lambda row: (row[2], row[0]), reverse=True)
+
+    @synchronized
+    def remove_backups(self, rows, trash=None):
+        from PySide6.QtCore import QFile
+        trash = trash or QFile.moveToTrash
+        self._disk()
+        allowed = {p: digest for p, digest, *_ in self.list_backups()}
+        if any(allowed.get(p) != digest for p, digest, *_ in rows):
+            raise ImportProblem("备份已变化或已登记为保险库，请刷新后重试")
+        moved = 0
+        for p, digest, *_ in rows:
+            try:
+                with FileLock(p + ".lock", timeout=0):
+                    self._check()
+                    if hashlib.sha256(_read(p)).hexdigest() != digest:
+                        raise ImportProblem("备份已变化，请刷新后重试")
+                    result = trash(p)
+                    if not (result[0] if isinstance(result, tuple) else result):
+                        raise OSError()
+                    moved += 1
+            except (OSError, Timeout):
+                raise ImportProblem(f"已移入系统回收站 {moved} 份；其余未完成，请刷新后重试") from None
+        return moved
+
+    @synchronized
+    def prune_backups(self):
+        if self.backup_keep:
+            rows = [r for r in self.list_backups() if r[4]]
+            self.remove_backups(rows[self.backup_keep:])
+
+    @synchronized
+    def export_encrypted(self, path):
+        """Independent vault identity; encrypted key wrapping remains unchanged."""
+        self._disk()
+        # Retain the key wrapping header so no password needs to be retained in memory.
+        # A new identity prevents restoring this export over its source by mistake.
+        state = dict(self._state, vault_id=str(uuid4()), revision=0, batches=[], backup_keep=0)
+        blob = _encode(state, self._header, self._key)
+        try:
+            with self._state_gate:
+                self._check()
+            _atomic_write(path, blob, create=True)
+        except OSError:
+            raise ImportProblem("导出失败：目标已存在或不可写；未覆盖任何文件") from None

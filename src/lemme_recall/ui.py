@@ -11,11 +11,11 @@ from PySide6.QtWidgets import (
 )
 
 from PySide6.QtWidgets import QDialog as NativeDialog
-from .appearance import Button as QPushButton, DesignDialog as QDialog, error_label, mark_invalid
+from .appearance import Button as QPushButton, DesignDialog as QDialog, RoundedComboBox, error_label, mark_invalid
 
 from .application import MemoryStore, search_entries, TrashAction
 from .domain import FIELDS, LABELS, ImportProblem, validate
-from .importers import candidates, parse_file
+from .importers import candidates, parse_file, suggested_mapping
 from .vault import VaultStore, data_root
 from .session_ui import ClipboardGuard, IdleGuard
 
@@ -110,16 +110,16 @@ class MappingDialog(QDialog):
         form = QFormLayout()
         self.boxes = {}
         for key in FIELDS:
-            box = QComboBox()
+            box = RoundedComboBox()
             box.addItem("不导入／未提供", None)
             for header in source.headers:
                 box.addItem(header, header)
-            index = box.findData(key)
+            index = box.findData(suggested_mapping(source).get(key))
             if index >= 0:
                 box.setCurrentIndex(index)
             self.boxes[key] = box
             form.addRow(LABELS[key], box)
-        self.separator = QComboBox()
+        self.separator = RoundedComboBox()
         self.separator.addItems([";", ",", "|", "不拆分"])
         form.addRow("标签分隔方式", self.separator)
         layout.addLayout(form)
@@ -383,6 +383,41 @@ class MainWindow(QMainWindow):
             self.preference_notice.setText(str(exc))
             self.status.setText(str(exc))
 
+    def management_dialog(self, kind, *args):
+        if self._locked_view or getattr(self.store, "locked", False):
+            return
+        from . import management_ui
+        dialog = getattr(management_ui, kind)(self, *args)
+        try:
+            if not self._locked_view and not getattr(self.store, "locked", False):
+                dialog.exec()
+        finally:
+            from PySide6.QtWidgets import QListWidget
+            for widget in dialog.findChildren(QLineEdit):
+                widget.clear()
+            for widget in dialog.findChildren(QListWidget):
+                widget.clear()
+            if hasattr(dialog, "rows") and isinstance(dialog.rows, QTableWidget):
+                dialog.rows.setRowCount(0)
+            dialog.deleteLater()
+            self.refresh_accounts()
+
+    def manage_categories(self):
+        self.management_dialog("CategoriesDialog")
+
+    def manage_batch(self):
+        ids = [self.visible_ids[index.row()] for index in self.accounts.selectionModel().selectedRows()
+               if index.row() < len(self.visible_ids)]
+        if ids:
+            self.management_dialog("BatchDialog", ids)
+
+    def manage_backups(self):
+        if isinstance(self.store, VaultStore):
+            self.management_dialog("BackupsDialog")
+
+    def export_data(self):
+        self.management_dialog("ExportDialog")
+
     def show_history(self):
         from .history_ui import HistoryDialog
         row = self.accounts.currentRow()
@@ -404,9 +439,15 @@ class MainWindow(QMainWindow):
     def set_actions(self):
         from .shell import refresh_vault_identity
         refresh_vault_identity(self)
+        warning = getattr(self.store, "backup_warning", "") if not self._locked_view else ""
+        self.backup_notice.setText(warning)
+        self.backup_notice.setVisible(bool(warning))
         busy = bool(self._jobs or (self.worker and self.worker.isRunning()))
         unlocked = not getattr(self.store, "locked", False) and not self._locked_view
         enabled = not busy and unlocked
+        self.categories_button.setEnabled(enabled)
+        self.export_button.setEnabled(enabled)
+        self.batch_button.setEnabled(enabled and bool(self.accounts.selectionModel().selectedRows()))
         self.manual.setEnabled(enabled)
         self.file.setEnabled(enabled)
         self.search.setEnabled(unlocked)
@@ -435,6 +476,8 @@ class MainWindow(QMainWindow):
         if isinstance(self.store, VaultStore):
             self.store.lock()
         self.store = store
+        if self.catalog is not None:
+            store.backup_exclusions = self.catalog.entries
         self.current_vault_name = store.path.stem
         if self.catalog is not None:
             try:
@@ -547,8 +590,12 @@ class MainWindow(QMainWindow):
             dialog.reject()
             if dialog is self.settings:
                 continue
+            from PySide6.QtWidgets import QListWidget
             for widget in dialog.findChildren(QWidget):
                 if isinstance(widget, (QLineEdit, QPlainTextEdit, QLabel, QComboBox)):
+                    widget.blockSignals(True)
+                    widget.clear()
+                elif isinstance(widget, QListWidget):
                     widget.blockSignals(True)
                     widget.clear()
                 elif isinstance(widget, QTableWidget):
@@ -636,11 +683,12 @@ class MainWindow(QMainWindow):
         except ImportProblem as exc:
             QMessageBox.warning(self, "备份未完成", str(exc))
 
-    def restore_vault(self):
+    def restore_vault(self, path=None):
         if not isinstance(self.store, VaultStore) or self.store.locked:
             self.recover_vault()
             return
-        path, _ = QFileDialog.getOpenFileName(self, "选择同一保险库的加密备份", str(self.store.path.parent / "备份"), "保险库 (*.lmr)", options=QFileDialog.Option.DontUseNativeDialog)
+        if not path or isinstance(path, bool):
+            path, _ = QFileDialog.getOpenFileName(self, "选择同一保险库的加密备份", str(self.store.path.parent / "备份"), "保险库 (*.lmr)", options=QFileDialog.Option.DontUseNativeDialog)
         if not path:
             return
         password, ok = QInputDialog.getText(self, "验证备份", "备份对应的主密码：", QLineEdit.EchoMode.Password)
@@ -651,7 +699,7 @@ class MainWindow(QMainWindow):
             backup_trash = sum(e.get("deleted_at") is not None for e in preview.state["entries"])
             message = (f"当前在用 {len(self.store.entries)} 条、回收站 {len(self.store.trash)} 条；"
                        f"备份在用 {len(preview.state['entries']) - backup_trash} 条、回收站 {backup_trash} 条，修订 {preview.state['revision']}。\n"
-                       "恢复会替换整个账号集合及回收站，并先备份当前保险库。当前主密码保持不变。确认恢复？")
+                       "恢复会替换整个账号集合、回收站、分类及备份保留设置，并先备份当前保险库。备份内启用的自动清理策略也会生效，当前主密码保持不变。确认恢复？")
             if QMessageBox.question(self, "确认恢复范围", message, QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                                     QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
                 return

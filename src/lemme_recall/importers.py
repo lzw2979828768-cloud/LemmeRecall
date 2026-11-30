@@ -129,3 +129,14 @@ def candidates(source: Source, mapping: dict[str, str] | None = None, tag_separa
             values = {k: row[k] for k in FIELDS if k in row}
         result.append(validate(index, values))
     return tuple(result)
+
+
+
+def suggested_mapping(source):
+    """Chromium/Edge standard columns and Firefox login CSV column names."""
+    aliases = {"name": ("name", "名称"), "url": ("url", "网址", "origin", "hostname"),
+               "username": ("username", "用户名"), "password": ("password", "密码"),
+               "notes": ("notes", "note", "备注"), "tags": ("tags", "分类", "标签")}
+    headers = {h.casefold(): h for h in source.headers}
+    return {key: next(headers[a] for a in names if a in headers)
+            for key, names in aliases.items() if any(a in headers for a in names)}

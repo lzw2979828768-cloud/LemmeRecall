@@ -1,0 +1,224 @@
+"""Rounded, revision-bound organization, backup and transfer dialogs."""
+from datetime import datetime
+from pathlib import Path
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (QVBoxLayout, QHBoxLayout, QLineEdit, QListWidget,
+    QFileDialog, QMessageBox, QAbstractItemView)
+from .appearance import DesignDialog, RoundedComboBox, error_label
+from .shell import button, label, NavigationDelegate
+from .application import OrganizationEdit
+from .domain import ImportProblem
+from .vault import VaultStore
+
+
+def confirmed(parent, title, message):
+    return QMessageBox.question(parent, title, message,
+        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes
+
+
+class ManagedDialog(DesignDialog):
+    def __init__(self, owner, title, hint):
+        super().__init__(owner)
+        self.owner, self.store = owner, owner.store
+        self.setWindowTitle(title)
+        self.resize(620, 480)
+        self.body = QVBoxLayout(self)
+        self.body.setContentsMargins(24, 24, 24, 24)
+        self.body.setSpacing(16)
+        self.body.addWidget(label(title, "pageTitle"))
+        description = label(hint, "muted")
+        description.setWordWrap(True)
+        self.body.addWidget(description)
+        self.error = error_label(self.body)
+
+    def perform(self, callback):
+        from .ui import run_job
+        if self.owner._locked_view or getattr(self.store, "locked", False):
+            return False
+        try:
+            if isinstance(self.store, VaultStore):
+                run_job(self, callback)
+            else:
+                callback()
+            self.error.clear()
+            self.owner.refresh_accounts()
+            return True
+        except ImportProblem as exc:
+            self.error.setText(str(exc))
+            return False
+
+
+class CategoriesDialog(ManagedDialog):
+    def __init__(self, owner):
+        super().__init__(owner, "管理分类", "空分类也会保留。删除分类只移除当前账号上的对应标签，不删除账号；历史和回收站保留原内容。")
+        self.rows = QListWidget()
+        self.rows.setObjectName("navigation")
+        self.rows.setItemDelegate(NavigationDelegate(self.rows))
+        self.body.addWidget(self.rows, 1)
+        self.name = QLineEdit()
+        self.name.setMaxLength(80)
+        self.name.setPlaceholderText("输入新分类名称，或选择分类后重命名")
+        self.name.setAccessibleName("分类名称")
+        self.body.addWidget(self.name)
+        self.rows.currentTextChanged.connect(self.name.setText)
+        actions = QHBoxLayout()
+        for text, glyph, action in (("新建分类", "plus", "create"), ("重命名", "edit", "rename"), ("删除分类", "trash", "remove")):
+            actions.addWidget(button(text, glyph, lambda checked=False, a=action: self.change(a)))
+        self.body.addLayout(actions)
+        self.reload()
+
+    def reload(self):
+        self.rows.clear()
+        self.rows.addItems(self.store.categories)
+        self.name.clear()
+
+    def change(self, action):
+        selected = self.rows.currentItem()
+        name = selected.text() if selected else ""
+        edit = OrganizationEdit(self.store)
+        if action == "remove" and not confirmed(self, "删除分类", "移除所选分类及当前账号上的对应标签？账号、历史和回收站均保留。"):
+            return
+        target = self.name.text()
+        if self.perform(lambda: edit.commit(action, name=name, target=target)):
+            self.reload()
+
+
+class BatchDialog(ManagedDialog):
+    def __init__(self, owner, ids):
+        super().__init__(owner, "批量管理账号", f"已选择 {len(ids)} 个账号。移动分类将替换这些账号的全部现有分类，旧分类保留在账号历史中。")
+        self.resize(560, 320)
+        self.ids = tuple(ids)
+        self.edit = OrganizationEdit(self.store)
+        self.target = RoundedComboBox()
+        self.target.addItem("默认分组（清除分类）", "")
+        for category in self.store.categories:
+            self.target.addItem(category, category)
+        self.body.addWidget(label("目标分类", "section"))
+        self.body.addWidget(self.target)
+        self.body.addStretch()
+        actions = QHBoxLayout()
+        actions.addWidget(button("移入回收站", "trash", lambda: self.change("trash"), "danger"))
+        actions.addStretch()
+        actions.addWidget(button("移动分类", "folder", lambda: self.change("move"), "primary"))
+        self.body.addLayout(actions)
+
+    def change(self, action):
+        message = (f"将 {len(self.ids)} 个账号移入回收站？回收站最多保留最近 30 条，超出部分不能从回收站恢复。"
+                   if action == "trash" else f"替换所选 {len(self.ids)} 个账号的全部分类？账号内容不会合并或覆盖其他账号。")
+        if not confirmed(self, "确认批量操作", message):
+            return
+        target = self.target.currentData()
+        if self.perform(lambda: self.edit.commit(action, ids=self.ids, target=target)):
+            self.owner.clipboard_guard.clear_owned()
+            self.accept()
+
+
+class BackupsDialog(ManagedDialog):
+    def __init__(self, owner):
+        super().__init__(owner, "备份管理", "仅列出已核实属于当前库的备份。清理移入系统回收站；手动备份和已登记为独立保险库的文件不参与自动清理。")
+        from .ui import table
+        self.resize(760, 520)
+        self.rows = table(["时间（本地）", "大小", "类型"])
+        self.rows.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.body.addWidget(self.rows, 1)
+        retention = QHBoxLayout()
+        retention.addWidget(label("自动备份保留数量", "section"))
+        self.keep = RoundedComboBox()
+        for title, value in (("全部保留", 0), ("最近 5 份", 5), ("最近 10 份", 10), ("最近 30 份", 30)):
+            self.keep.addItem(title, value)
+        self.keep.setCurrentIndex(self.keep.findData(self.store.backup_keep))
+        retention.addWidget(self.keep, 1)
+        retention.addWidget(button("应用", "settings", self.policy))
+        self.body.addLayout(retention)
+        actions = QHBoxLayout()
+        actions.addWidget(button("立即备份", "copy", self.backup, "primary"))
+        actions.addWidget(button("恢复所选", "import", self.restore))
+        actions.addWidget(button("删除所选", "trash", self.remove, "danger"))
+        actions.addWidget(button("刷新", "more", self.reload))
+        self.body.addLayout(actions)
+        self.items = []
+        self.reload()
+
+    def reload(self):
+        from .ui import fill, run_job
+        try:
+            self.items = run_job(self, self.store.list_backups, "正在核对备份归属……")
+            fill(self.rows, [(datetime.fromtimestamp(r[2]).strftime("%Y-%m-%d %H:%M:%S"),
+                f"{r[3] / 1024:.1f} KiB", "自动备份" if r[4] else "手动备份") for r in self.items])
+            for i, row in enumerate(self.items):
+                self.rows.item(i, 0).setToolTip(row[0])
+            self.error.setText(self.store.backup_warning or ("尚无备份，点击“立即备份”创建。" if not self.items else ""))
+        except ImportProblem as exc:
+            self.items = []
+            self.rows.setRowCount(0)
+            self.error.setText(str(exc))
+
+    def selected(self):
+        i = self.rows.currentRow()
+        if 0 <= i < len(self.items):
+            return self.items[i]
+        self.error.setText("请先选择一份备份")
+
+    def backup(self):
+        if self.perform(lambda: self.store.backup(self.store.path.parent / "手动备份")):
+            self.reload()
+
+    def remove(self):
+        row = self.selected()
+        if row and confirmed(self, "删除备份", "将所选备份移入系统回收站？当前保险库保持不变。"):
+            self.perform(lambda: self.store.remove_backups([row]))
+            if not self.owner._locked_view:
+                self.reload()
+
+    def restore(self):
+        row = self.selected()
+        if row:
+            self.owner.restore_vault(row[0])
+            if not self.owner._locked_view:
+                self.reload()
+
+    def policy(self):
+        keep = self.keep.currentData()
+        revision = self.store.revision
+        if keep and not confirmed(self, "确认备份保留策略", f"立即清理超出最近 {keep} 份的自动备份，后续保存时继续清理。手动备份保留。继续？"):
+            return
+        if self.perform(lambda: self.store.set_backup_keep(keep, revision)):
+            self.reload()
+
+
+class ExportDialog(ManagedDialog):
+    def __init__(self, owner):
+        super().__init__(owner, "导出与迁移", "加密迁移保留全部账号、分类、历史和回收站，沿用当前主密码。在另一台电脑通过“我的保险库 → 添加已有”打开。")
+        self.resize(600, 360)
+        if not isinstance(self.store, VaultStore):
+            self.body.itemAt(1).widget().setText("体验模式可将当前账号导出为 JSON / CSV，再导入保险库。完整加密迁移需先打开保险库。")
+        self.kind = RoundedComboBox()
+        if isinstance(self.store, VaultStore):
+            self.kind.addItem("加密迁移 · 完整保险库（推荐）", "lmr")
+        self.kind.addItem("明文 JSON · 当前账号，字段完整保留", "json")
+        self.kind.addItem("明文 CSV · 当前账号，未提供密码转为空值", "csv")
+        self.body.addWidget(self.kind)
+        warning = label("明文文件包含可直接读取的密码，请妥善保管。CSV 不宜用电子表格打开；需要保留历史、回收站和空分类时请选择加密迁移。", "muted")
+        warning.setWordWrap(True)
+        self.body.addWidget(warning)
+        self.body.addStretch()
+        self.body.addWidget(button("选择位置并导出", "copy", self.export, "primary"))
+
+    def export(self):
+        from .transfers import export_plain
+        kind = self.kind.currentData()
+        revision = self.store.revision
+        if kind != "lmr" and not confirmed(self, "确认明文导出", f"导出全部 {len(self.store.entries)} 个当前账号的明文密码？文件不会加密，不包含历史和回收站。"):
+            return
+        path, _ = QFileDialog.getSaveFileName(self, "导出到新文件（不覆盖已有文件）", f"LemmeRecall导出.{kind}",
+            f"导出文件 (*.{kind})", options=QFileDialog.Option.DontUseNativeDialog)
+        if not path:
+            return
+        if not Path(path).suffix:
+            path += "." + kind
+        callback = (lambda: self.store.export_encrypted(path)) if kind == "lmr" else (
+            lambda: export_plain(self.store, path, kind, confirmed=True, expected_revision=revision))
+        if self.perform(callback):
+            self.owner.status.setText("导出完成：" + path)
+            self.accept()
