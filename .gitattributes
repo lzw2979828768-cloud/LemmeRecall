@@ -1,0 +1,2 @@
+# Preserve browser delimiters and embedded password newlines byte for byte.
+tests/fixtures/browser/*.csv -text
