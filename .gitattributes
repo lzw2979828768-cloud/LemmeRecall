@@ -1,2 +1,2 @@
 # Preserve browser delimiters and embedded password newlines byte for byte.
-tests/fixtures/browser/*.csv -text
+tests/fixtures/browser/*.csv -text whitespace=cr-at-eol
