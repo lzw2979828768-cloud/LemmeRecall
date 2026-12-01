@@ -362,3 +362,73 @@ class ExportDialog(ManagedDialog):
         if self.perform(callback):
             self.owner.status.setText("导出完成：" + path)
             self.accept()
+
+
+class HealthDialog(ManagedDialog):
+    def __init__(self, owner):
+        super().__init__(owner, "密码健康检查", "在本机检查当前账号的重复密码、短密码和常见模式，不联网、不显示密码。此规则检查不代表完整安全评估或泄露检测。")
+        from .ui import table
+        self.resize(760, 500)
+        self.summary = label("", "section")
+        self.body.addWidget(self.summary)
+        self.rows = table(["账号", "用户名", "需要关注"])
+        self.rows.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.body.addWidget(self.rows, 1)
+        actions = QHBoxLayout()
+        actions.addWidget(button("重新检查", "search", self.reload))
+        actions.addStretch()
+        self.edit_button = button("修改所选账号", "edit", self.edit_selected, "primary")
+        actions.addWidget(self.edit_button)
+        self.body.addLayout(actions)
+        self.rows.itemSelectionChanged.connect(lambda: self.edit_button.setEnabled(self.rows.currentRow() >= 0))
+        self.reload()
+
+    def reload(self):
+        from .health import password_health
+        from .ui import fill
+        if self.owner._locked_view or getattr(self.store, "locked", False):
+            return
+        self.findings = password_health(self.store)
+        self.ids = [f.entry_id for f in self.findings]
+        self.revision = self.store.revision
+        fill(self.rows, [(self.store.entries[f.entry_id].record.name or self.store.entries[f.entry_id].record.url,
+                         self.store.entries[f.entry_id].record.username, "；".join(f.reasons)) for f in self.findings])
+        for row in range(self.rows.rowCount()):
+            for column in range(self.rows.columnCount()):
+                self.rows.item(row, column).setToolTip(self.rows.item(row, column).text())
+        self.rows.resizeRowsToContents()
+        self.rows.clearSelection()
+        self.rows.setCurrentCell(-1, -1)
+        self.summary.setText(f"检查 {len(self.store.entries)} 个账号，{len(self.findings)} 个需要关注。" if self.findings else
+            f"已检查 {len(self.store.entries)} 个账号，未发现当前规则覆盖的问题。")
+        self.edit_button.setEnabled(False)
+
+    def edit_selected(self):
+        row = self.rows.currentRow()
+        if self.owner._locked_view or not 0 <= row < len(self.ids):
+            return
+        if self.revision != self.store.revision:
+            self.reload()
+            self.error.setText("资料已变化，请重新选择检查结果")
+            return
+        self.owner.edit_entry(self.ids[row])
+        self.reload()
+
+
+class RenameCategoryDialog(ManagedDialog):
+    def __init__(self, owner, category):
+        super().__init__(owner, "重命名分类", "修改当前账号的分类名称，账号内容与历史保留。")
+        self.resize(440, 260)
+        self.category = category
+        self.edit = OrganizationEdit(self.store)
+        self.name = QLineEdit(category)
+        self.name.setMaxLength(80)
+        self.name.setAccessibleName("分类新名称")
+        self.body.addWidget(self.name)
+        self.body.addWidget(button("保存名称", "edit", self.save, "primary"))
+        self.name.selectAll()
+
+    def save(self):
+        target = self.name.text()
+        if self.perform(lambda: self.edit.commit("rename", name=self.category, target=target)):
+            self.accept()

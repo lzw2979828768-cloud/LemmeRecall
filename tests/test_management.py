@@ -37,7 +37,7 @@ def test_category_persistence_history_and_restore(store):
     assert len(store.entries) == 2 and "工作" not in store.categories
     reopened = VaultStore.unlock(store.path, PASSWORD)
     assert "空分类" in reopened.categories
-    assert reopened._state["schema_version"] == 3
+    assert reopened._state["schema_version"] == 4
     assert "空分类".encode() not in store.path.read_bytes()
     store.lock()
     assert store.categories == ()

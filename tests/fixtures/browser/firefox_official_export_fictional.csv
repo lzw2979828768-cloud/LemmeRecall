@@ -1,0 +1,6 @@
+"url","username","password","httpRealm","formActionOrigin","guid","timeCreated","timeLastUsed","timePasswordChanged"
+"https://example.invalid","fictional,user"," DEMO,""PASS""
+only ","演示范围一",,"{00000000-0000-0000-0000-000000000001}","1700000000000","1700000001000","1700000000000"
+"https://example.invalid","fictional,user"," DEMO,""PASS""
+only ","演示范围二",,"{00000000-0000-0000-0000-000000000002}","1700000000000","1700000001000","1700000000000"
+"https://form.example.invalid","虚构用户","FICTIONAL_FORM_ONLY",,"https://form.example.invalid/login","{00000000-0000-0000-0000-000000000003}","1700000000000","1700000001000","1700000000000"

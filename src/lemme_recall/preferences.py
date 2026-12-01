@@ -15,6 +15,8 @@ def clean(values):
         result["idle_seconds"] = values["idle_seconds"]
     if type(values.get("reduce_motion")) is bool:
         result["reduce_motion"] = values["reduce_motion"]
+    if values.get("sort_order") in ("name_asc", "name_desc", "modified"):
+        result["sort_order"] = values["sort_order"]
     for key, lower, upper in (("window_size", 400, 8000), ("splitter_sizes", 100, 8000)):
         value = values.get(key)
         if isinstance(value, list) and len(value) == 2 and all(type(n) is int and lower <= n <= upper for n in value):

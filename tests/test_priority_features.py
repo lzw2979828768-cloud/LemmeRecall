@@ -163,7 +163,7 @@ def test_password_failure_and_v1_migration(tmp_path, monkeypatch):
     assert store.path.read_bytes() == before and store._header == header
     assert key in VaultStore.unlock(store.path, OLD).entries
     TrashAction(store, key).commit(confirmed=True)
-    assert store._state["schema_version"] == 2
+    assert store._state["schema_version"] == 4
     assert any(p.read_bytes() == before for p in (store.path.parent / "备份").glob("*.lmr"))
 
 

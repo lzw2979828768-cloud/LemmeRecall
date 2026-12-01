@@ -128,6 +128,36 @@ def trim_trash(entries):
     return {key: e for key, e in entries.items() if e.deleted_at is None or key in keep}
 
 
+def stamp_changes(old, entries):
+    now = datetime.now(timezone.utc).isoformat()
+    return {key: replace(entry, modified_at=now) if key not in old or entry.record != old[key].record else entry
+            for key, entry in entries.items()}
+
+
+def set_entry_flag(store, entry_id, field, value, revision):
+    if field not in ("favorite", "pinned") or type(value) is not bool:
+        raise ImportProblem("不支持的账号标记")
+    if getattr(store, "locked", False) or store.revision != revision or entry_id not in store.entries:
+        raise ImportProblem("账号已变化或保险库已锁定，请重新选择")
+    old = store.entries[entry_id]
+    if getattr(old, field) == value:
+        return
+    draft = dict(store.entries)
+    draft[entry_id] = replace(old, **{field: value})
+    store.apply(draft, revision, str(uuid4()))
+
+
+def order_summaries(rows, entries, mode="name_asc", favorites_only=False):
+    rows = [r for r in rows if not favorites_only or entries[r.entry_id].favorite]
+    if mode == "modified":
+        rows.sort(key=lambda r: (entries[r.entry_id].modified_at is not None,
+            datetime.fromisoformat(entries[r.entry_id].modified_at).timestamp() if entries[r.entry_id].modified_at else float("-inf"), r.entry_id), reverse=True)
+    else:
+        rows.sort(key=lambda r: ((r.name or r.url).casefold(), r.entry_id), reverse=mode == "name_desc")
+    rows.sort(key=lambda r: not entries[r.entry_id].pinned)
+    return rows
+
+
 class MemoryStore:
     def __init__(self):
         self._entries = {}
@@ -152,7 +182,7 @@ class MemoryStore:
     def apply(self, entries, expected_revision, batch_id, *, categories=None):
         if self.revision != expected_revision:
             raise ImportProblem("资料已变化，请重新核对")
-        self._entries = trim_trash({**self.trash, **entries})
+        self._entries = trim_trash(stamp_changes(self._entries, {**self.trash, **entries}))
         if categories is not None:
             self._categories = tuple(categories)
         self.revision += 1

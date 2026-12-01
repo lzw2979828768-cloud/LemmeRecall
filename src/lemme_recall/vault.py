@@ -19,7 +19,7 @@ from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from filelock import FileLock, Timeout
 
-from .application import MemoryStore, trim_trash, TRASH_LIMIT
+from .application import MemoryStore, trim_trash, TRASH_LIMIT, stamp_changes
 from .domain import Entry, ImportProblem, validate
 
 MAGIC = b"LMR\x00\x01\x00\x00\x00"
@@ -70,7 +70,7 @@ def _decode(blob, password=None, key=None):
 
 
 def _validate_state(state):
-    if not isinstance(state, dict) or type(state.get("schema_version")) is not int or state["schema_version"] not in (1, 2, 3):
+    if not isinstance(state, dict) or type(state.get("schema_version")) is not int or state["schema_version"] not in (1, 2, 3, 4):
         raise ValueError()
     categories = state.get("categories", [])
     if not isinstance(categories, list) or any(not isinstance(t, str) or not t for t in categories):
@@ -90,6 +90,11 @@ def _validate_state(state):
         if e["entry_id"] in seen or type(e["needs_review"]) is not bool:
             raise ValueError()
         seen.add(e["entry_id"])
+        if any(type(e.get(field, False)) is not bool for field in ("favorite", "pinned")):
+            raise ValueError()
+        modified = e.get("modified_at")
+        if modified is not None and (not isinstance(modified, str) or datetime.fromisoformat(modified).tzinfo is None):
+            raise ValueError()
         deleted = e.get("deleted_at")
         if deleted is not None:
             if state["schema_version"] < 2 or not isinstance(deleted, str) or datetime.fromisoformat(deleted).tzinfo is None:
@@ -106,7 +111,8 @@ def _validate_state(state):
 def _entries(state):
     return {e["entry_id"]: Entry(e["entry_id"], validate(1, e["record"]).record,
                                 tuple(e["sources"]), tuple(validate(1, r).record for r in e["history"]),
-                                e["needs_review"], e.get("deleted_at")) for e in state["entries"]}
+                                e["needs_review"], e.get("deleted_at"), e.get("favorite", False),
+                                e.get("pinned", False), e.get("modified_at")) for e in state["entries"]}
 
 
 def synchronized(method):
@@ -195,7 +201,7 @@ class VaultStore(MemoryStore):
     def create(cls, path, password):
         if len(password) < 12:
             raise ImportProblem("请设置至少 12 个字符的主密码，建议使用较长且独有的口令")
-        state = dict(schema_version=2, vault_id=str(uuid4()), revision=0, entries=[], batches=[])
+        state = dict(schema_version=4, vault_id=str(uuid4()), revision=0, entries=[], batches=[])
         header, key = _header(password)
         blob = _encode(state, header, key)
         try:
@@ -339,7 +345,7 @@ class VaultStore(MemoryStore):
     @synchronized
     def _save(self, state, *, header=None):
         self._check()
-        state = dict(state, schema_version=max(2, state["schema_version"]),
+        state = dict(state, schema_version=4,
                      entries=[asdict(e) for e in trim_trash(_entries(state)).values()])
         next_header = self._header if header is None else header
         blob = _encode(state, next_header, self._key)
@@ -372,10 +378,10 @@ class VaultStore(MemoryStore):
         if expected_revision != self.revision:
             raise ImportProblem("资料已变化，请重新核对")
         state = dict(self._state, revision=self.revision + 1,
-                     entries=[asdict(e) for e in {**self.trash, **entries}.values()],
+                     entries=[asdict(e) for e in stamp_changes(self._entries, {**self.trash, **entries}).values()],
                      batches=self._state["batches"] + [batch_id])
         if categories is not None:
-            state.update(schema_version=3, categories=list(categories))
+            state.update(schema_version=4, categories=list(categories))
         self._save(state)
 
     @synchronized
@@ -422,7 +428,7 @@ class VaultStore(MemoryStore):
         self._check()
         if type(keep) is not int or keep not in (0, 5, 10, 30) or expected_revision != self.revision:
             raise ImportProblem("设置已过期，请重新核对")
-        self._save(dict(self._state, schema_version=3, backup_keep=keep, revision=self.revision + 1))
+        self._save(dict(self._state, schema_version=4, backup_keep=keep, revision=self.revision + 1))
 
     def _excluded_backups(self):
         if self.backup_exclusions:

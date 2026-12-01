@@ -8,7 +8,7 @@ from PySide6.QtWidgets import (
 )
 from .appearance import Button as QPushButton, DesignDialog as QDialog
 
-from .appearance import STYLE, icon, COLORS, RADIUS, card_shadow, NoticeLabel, set_reduced_motion, motion_enabled, DurationChoice
+from .appearance import STYLE, icon, COLORS, RADIUS, card_shadow, NoticeLabel, set_reduced_motion, motion_enabled, DurationChoice, RoundedComboBox
 
 
 def label(text, role=None):
@@ -117,7 +117,7 @@ class AccountDelegate(QStyledItemDelegate):
         font.setPixelSize(16)
         font.setBold(True)
         painter.setFont(font)
-        painter.drawText(avatar, Qt.AlignmentFlag.AlignCenter, title[:1].upper())
+        painter.drawText(avatar, Qt.AlignmentFlag.AlignCenter, str(index.data(Qt.ItemDataRole.UserRole) or title[:1]).upper())
         text_rect = rect.adjusted(57, 10, -10, -10)
         font.setPixelSize(13)
         painter.setFont(font)
@@ -165,10 +165,13 @@ def build_shell(w):
     w.new_category_button.setToolTip("新建分类")
     category_header.addWidget(w.new_category_button)
     side.addLayout(category_header)
-    w.navigation = QListWidget()
+    from .usability_ui import CategoryNavigation, AccountTable
+    w.navigation = CategoryNavigation(w)
     w.navigation.setObjectName("navigation")
     w.navigation.setItemDelegate(NavigationDelegate(w.navigation))
     w.navigation.setMouseTracking(True)
+    w.navigation.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+    w.navigation.customContextMenuRequested.connect(w.category_menu)
     w.navigation.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
     side.addWidget(w.navigation, 1)
     w.categories_button = button(" 管理分类", "tag", w.manage_categories, "quiet")
@@ -208,6 +211,8 @@ def build_shell(w):
     w.export_button = button("导出与迁移", "copy", w.export_data)
     backup.addWidget(w.export_button)
     security = settings_card("安全")
+    w.health_button = button("密码健康检查", "search", w.show_health)
+    security.addWidget(w.health_button)
     change = button("修改主密码", "lock", w.change_password)
     w.vault_buttons["password"] = change
     security.addWidget(change)
@@ -225,6 +230,9 @@ def build_shell(w):
     w.reduce_motion.toggled.connect(set_reduced_motion)
     interface.addWidget(w.reduce_motion)
     interface.addWidget(label("关闭颜色过渡，保留即时操作反馈。", "caption"))
+    shortcut_hint = label("快捷键：Ctrl+F 搜索 · Ctrl+N 新增 · Ctrl+E 编辑\nCtrl+Shift+U 复制用户名 · Ctrl+Shift+P 复制密码\nCtrl+Shift+O 打开网站 · Ctrl+L 锁定", "caption")
+    shortcut_hint.setWordWrap(True)
+    interface.addWidget(shortcut_hint)
     w.preference_notice = label("", "error")
     w.preference_notice.setWordWrap(True)
     settings.addWidget(w.preference_notice)
@@ -290,7 +298,17 @@ def build_shell(w):
     category_actions.addWidget(w.batch_button)
     left.addLayout(category_actions)
     # 只显示两行摘要；沿用表格的稳定行选择和键盘导航。
-    w.accounts = table(["账号"])
+    filters = QHBoxLayout()
+    from .management_ui import CategoryCheckBox
+    w.favorites_only = CategoryCheckBox("仅收藏")
+    filters.addWidget(w.favorites_only)
+    w.sort_order = RoundedComboBox()
+    for text, mode in (("名称 A → Z", "name_asc"), ("名称 Z → A", "name_desc"), ("最近修改", "modified")):
+        w.sort_order.addItem(text, mode)
+    w.sort_order.setAccessibleName("账号排序，置顶账号始终优先")
+    filters.addWidget(w.sort_order, 1)
+    left.addLayout(filters)
+    w.accounts = AccountTable(w)
     w.accounts.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
     w.accounts.horizontalHeader().hide()
     w.accounts.setShowGrid(False)
@@ -336,6 +354,18 @@ def build_shell(w):
     w.detail_tags = label("从左侧选择账号查看详情", "muted")
     w.detail_tags.setWordWrap(True)
     detail.addWidget(w.detail_tags)
+    quick_actions = QHBoxLayout()
+    w.favorite_button = QPushButton("收藏")
+    w.favorite_button.clicked.connect(lambda: w.toggle_entry_flag("favorite"))
+    w.pin_button = QPushButton("置顶")
+    w.pin_button.clicked.connect(lambda: w.toggle_entry_flag("pinned"))
+    w.website_button = QPushButton("打开网站")
+    w.website_button.clicked.connect(w.open_website)
+    for action in (w.favorite_button, w.pin_button, w.website_button):
+        quick_actions.addWidget(action)
+    detail.addLayout(quick_actions)
+    w.modified_label = label("", "caption")
+    detail.addWidget(w.modified_label)
     w.detail_fields = {}
     for key, text in (("username", "用户名"), ("password", "密码"), ("url", "网站")):
         card = QFrame()
@@ -390,6 +420,8 @@ def build_shell(w):
     refresh_navigation(w)
     w.navigation.currentRowChanged.connect(w.refresh_accounts)
     w.search.textChanged.connect(w.refresh_accounts)
+    w.favorites_only.toggled.connect(w.refresh_accounts)
+    w.sort_order.currentIndexChanged.connect(w.refresh_accounts)
     w.accounts.itemSelectionChanged.connect(lambda: show_details(w))
     w.accounts.itemSelectionChanged.connect(w.set_actions)
 
@@ -429,10 +461,14 @@ def show_details(w):
     w.reveal.setToolTip("显示密码")
     w.reveal.setEnabled(bool(entry and entry.record.password))
     w.detail_title.setText((entry.record.name or "未命名账号") if entry else ("已锁定" if w._locked_view else "选择一个账号"))
+    w.favorite_button.setText("取消收藏" if entry and entry.favorite else "收藏")
+    w.pin_button.setText("取消置顶" if entry and entry.pinned else "置顶")
+    from datetime import datetime
+    w.modified_label.setText(("最近修改：" + datetime.fromisoformat(entry.modified_at).astimezone().strftime("%Y-%m-%d %H:%M") if entry.modified_at else "最近修改：未知（旧记录）") if entry else "")
     w.detail_tags.setText(("  /  ".join(entry.record.tags) or "默认分组") if entry else ("打开保险库后继续使用" if w._locked_view else "在左侧查找，或添加你的第一个账号"))
     empty = not w.visible_ids and not w._locked_view
     w.empty_state.setVisible(empty)
-    filtered = bool(w.search.text() or (w.navigation.currentItem() and w.navigation.currentItem().data(Qt.ItemDataRole.UserRole) is not None))
+    filtered = bool(w.favorites_only.isChecked() or w.search.text() or (w.navigation.currentItem() and w.navigation.currentItem().data(Qt.ItemDataRole.UserRole) is not None))
     w.empty_state.setText("没有匹配结果，可清除搜索和分类重试。" if filtered else "还没有账号，点击上方新增或导入。")
     w.clear_search.setVisible(empty and filtered)
     for key, field in w.detail_fields.items():
@@ -455,5 +491,6 @@ def toggle_password(w):
 
 
 def clear_filters(w):
+    w.favorites_only.setChecked(False)
     w.search.clear()
     w.navigation.setCurrentRow(0)

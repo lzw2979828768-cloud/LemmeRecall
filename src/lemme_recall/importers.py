@@ -74,7 +74,7 @@ def parse_bytes(data: bytes, kind: str) -> Source:
         try:
             reader = csv.reader(io.StringIO(text, newline=""), strict=True)
             headers = next(reader, [])
-            if not headers or any(not h.strip() for h in headers) or len(set(headers)) != len(headers):
+            if not headers or any(not h.strip() for h in headers) or len({h.strip().casefold() for h in headers}) != len(headers):
                 raise ImportProblem("CSV 表头不能为空或重复")
             rows = []
             for cells in reader:
@@ -107,7 +107,7 @@ def parse_bytes(data: bytes, kind: str) -> Source:
 
 def candidates(source: Source, mapping: dict[str, str] | None = None, tag_separator: str = ";") -> tuple[Candidate, ...]:
     if source.kind == "csv":
-        mapping = mapping if mapping is not None else {k: k for k in FIELDS if k in source.headers}
+        mapping = mapping if mapping is not None else suggested_mapping(source)
         if any(k not in FIELDS or v not in source.headers for k, v in mapping.items()):
             raise ImportProblem("字段映射无效，请重新选择")
         if len(set(mapping.values())) != len(mapping):
@@ -125,6 +125,13 @@ def candidates(source: Source, mapping: dict[str, str] | None = None, tag_separa
             values = {k: row[v] for k, v in mapping.items()}
             tags = values.pop("tags", "")
             values["tags"] = ([tags] if tag_separator == "不拆分" else tags.split(tag_separator)) if tags else []
+            if browser_format(source) == "Firefox":
+                headers = {h.strip().casefold(): h for h in source.headers}
+                extras = [f"Firefox {field}: {row[headers[field.casefold()]]}"
+                          for field in ("httpRealm", "formActionOrigin")
+                          if field.casefold() in headers and row[headers[field.casefold()]]]
+                if extras:
+                    values["notes"] = "\n".join(filter(None, (values.get("notes", ""), *extras)))
         else:
             values = {k: row[k] for k in FIELDS if k in row}
         result.append(validate(index, values))
@@ -137,6 +144,17 @@ def suggested_mapping(source):
     aliases = {"name": ("name", "名称"), "url": ("url", "网址", "origin", "hostname"),
                "username": ("username", "用户名"), "password": ("password", "密码"),
                "notes": ("notes", "note", "备注"), "tags": ("tags", "分类", "标签")}
-    headers = {h.casefold(): h for h in source.headers}
+    headers = {h.strip().casefold(): h for h in source.headers}
     return {key: next(headers[a] for a in names if a in headers)
             for key, names in aliases.items() if any(a in headers for a in names)}
+
+
+
+def browser_format(source):
+    headers = {h.strip().casefold() for h in source.headers}
+    if {"username", "password"} <= headers and headers & {"url", "origin", "hostname"}:
+        if headers & {"httprealm", "formactionorigin"}:
+            return "Firefox"
+        if "name" in headers:
+            return "Chrome / Edge 通用列"
+    return "通用 CSV"

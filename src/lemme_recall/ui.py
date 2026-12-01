@@ -13,9 +13,9 @@ from PySide6.QtWidgets import (
 from PySide6.QtWidgets import QDialog as NativeDialog
 from .appearance import Button as QPushButton, DesignDialog as QDialog, RoundedComboBox, error_label, mark_invalid
 
-from .application import MemoryStore, search_entries, TrashAction
+from .application import MemoryStore, search_entries, TrashAction, order_summaries, set_entry_flag, OrganizationEdit
 from .domain import FIELDS, LABELS, ImportProblem, validate
-from .importers import candidates, parse_file, suggested_mapping
+from .importers import candidates, parse_file, suggested_mapping, browser_format
 from .vault import VaultStore, data_root
 from .session_ui import ClipboardGuard, IdleGuard
 
@@ -106,7 +106,14 @@ class MappingDialog(QDialog):
         self.source = source
         self.rows = None
         layout = QVBoxLayout(self)
-        layout.addWidget(QLabel(f"共 {len(source.rows)} 条输入。请核对每个字段的来源列。"))
+        notice = QLabel(f"共 {len(source.rows)} 条输入，识别为 {browser_format(source)}。请核对字段映射。")
+        notice.setTextFormat(Qt.TextFormat.PlainText)
+        notice.setWordWrap(True)
+        layout.addWidget(notice)
+        self.mapping_hint = QLabel()
+        self.mapping_hint.setTextFormat(Qt.TextFormat.PlainText)
+        self.mapping_hint.setWordWrap(True)
+        layout.addWidget(self.mapping_hint)
         form = QFormLayout()
         self.boxes = {}
         for key in FIELDS:
@@ -119,6 +126,9 @@ class MappingDialog(QDialog):
                 box.setCurrentIndex(index)
             self.boxes[key] = box
             form.addRow(LABELS[key], box)
+        for box in self.boxes.values():
+            box.currentIndexChanged.connect(self.mapping_summary)
+        self.mapping_summary()
         self.separator = RoundedComboBox()
         self.separator.addItems([";", ",", "|", "不拆分"])
         form.addRow("标签分隔方式", self.separator)
@@ -128,6 +138,12 @@ class MappingDialog(QDialog):
         button.setObjectName("primary")
         button.clicked.connect(self.preview)
         layout.addWidget(button)
+
+    def mapping_summary(self, *args):
+        used = {box.currentData() for box in self.boxes.values()}
+        preserved = {h for h in self.source.headers if h.strip().casefold() in ("httprealm", "formactionorigin")} if browser_format(self.source) == "Firefox" else set()
+        ignored = [h for h in self.source.headers if h not in used | preserved]
+        self.mapping_hint.setText(("Firefox 登录范围会保留到备注；浏览器 GUID 和原始时间不作为本应用标识与修改时间。\n" if preserved else "") + ("不导入的列：" + "、".join(ignored) if ignored else "所有来源列均已映射或保留。"))
 
     def preview(self):
         mapping = {key: box.currentData() for key, box in self.boxes.items() if box.currentData() is not None}
@@ -361,6 +377,7 @@ class MainWindow(QMainWindow):
             saved = preferences.values
             self.idle_choice.setCurrentIndex((60, 300, 600, 900).index(saved.get("idle_seconds", 300)))
             self.reduce_motion.setChecked(saved.get("reduce_motion", False))
+            self.sort_order.setCurrentIndex(max(0, self.sort_order.findData(saved.get("sort_order", "name_asc"))))
             if "window_size" in saved:
                 available = self.screen().availableGeometry()
                 self.resize(min(saved["window_size"][0], available.width()), min(saved["window_size"][1], available.height()))
@@ -372,7 +389,9 @@ class MainWindow(QMainWindow):
         self.idle_guard.set_seconds(self.idle_choice.currentData())
         self.idle_choice.currentIndexChanged.connect(self.save_preferences)
         self.reduce_motion.toggled.connect(self.save_preferences)
+        self.sort_order.currentIndexChanged.connect(self.save_preferences)
         self.set_actions()
+        self.setup_shortcuts()
 
     def save_preferences(self, *args):
         if self.preferences is None:
@@ -381,7 +400,7 @@ class MainWindow(QMainWindow):
         try:
             self.preferences.update(idle_seconds=self.idle_choice.currentData(),
                 reduce_motion=self.reduce_motion.isChecked(), window_size=[size.width(), size.height()],
-                splitter_sizes=self.content_splitter.sizes())
+                splitter_sizes=self.content_splitter.sizes(), sort_order=self.sort_order.currentData())
             self.preference_notice.clear()
         except ImportProblem as exc:
             self.preference_notice.setText(str(exc))
@@ -405,6 +424,106 @@ class MainWindow(QMainWindow):
                 dialog.rows.setRowCount(0)
             dialog.deleteLater()
             self.refresh_accounts()
+
+    def setup_shortcuts(self):
+        from PySide6.QtGui import QShortcut, QKeySequence
+        self.shortcuts = []
+        actions = (("Ctrl+F", lambda: self.search.setFocus()), ("Ctrl+N", self.manual.click),
+                   ("Ctrl+E", self.edit_button.click), ("Ctrl+Shift+U", self.copy_user.click),
+                   ("Ctrl+Shift+P", self.copy_password.click), ("Ctrl+Shift+O", self.website_button.click))
+        for sequence, callback in actions:
+            shortcut = QShortcut(QKeySequence(sequence), self)
+            shortcut.activated.connect(lambda cb=callback: cb() if not self._locked_view and not self._jobs and
+                QApplication.activeModalWidget() is None and QApplication.activePopupWidget() is None else None)
+            self.shortcuts.append(shortcut)
+        lock = QShortcut(QKeySequence("Ctrl+L"), self)
+        lock.setContext(Qt.ShortcutContext.ApplicationShortcut)
+        lock.activated.connect(self.lock_vault)
+        self.shortcuts.append(lock)
+        context = QShortcut(QKeySequence("Shift+F10"), self.navigation)
+        context.setContext(Qt.ShortcutContext.WidgetShortcut)
+        context.activated.connect(lambda: self.category_menu(self.navigation.visualItemRect(self.navigation.currentItem()).center())
+                                  if self.navigation.currentItem() else None)
+        self.shortcuts.append(context)
+
+    def show_health(self):
+        self.management_dialog("HealthDialog")
+
+    def selected_entry(self):
+        row = self.accounts.currentRow()
+        if self._locked_view or getattr(self.store, "locked", False) or not 0 <= row < len(self.visible_ids):
+            return None
+        return self.store.entries.get(self.visible_ids[row])
+
+    def toggle_entry_flag(self, field):
+        entry = self.selected_entry()
+        if entry is None or self._jobs:
+            return
+        store, revision = self.store, self.store.revision
+        value = not getattr(entry, field)
+        try:
+            callback = lambda: set_entry_flag(store, entry.entry_id, field, value, revision)
+            run_job(self, callback) if isinstance(store, VaultStore) else callback()
+            self.refresh_accounts()
+            self.status.setText(("已收藏" if value else "已取消收藏") if field == "favorite" else ("已置顶" if value else "已取消置顶"))
+        except ImportProblem as exc:
+            self.status.setText(str(exc))
+
+    def open_website(self):
+        entry = self.selected_entry()
+        if entry is None or self._jobs:
+            return
+        from .health import website_url
+        from PySide6.QtGui import QDesktopServices
+        try:
+            url = website_url(entry.record.url)
+            if not QDesktopServices.openUrl(url):
+                raise ImportProblem("无法打开默认浏览器，请检查系统浏览器设置")
+            self.status.setText("已在默认浏览器打开网站")
+        except ImportProblem as exc:
+            self.status.setText(str(exc))
+
+    def drop_into_category(self, assignment, category):
+        if self._locked_view or self._jobs or assignment.store is not self.store:
+            return False
+        try:
+            callback = lambda: assignment.commit(add=(category,))
+            changed = run_job(self, callback) if isinstance(self.store, VaultStore) else callback()
+            self.refresh_accounts()
+            self.status.setText("分类已添加，其他分类保持不变。" if changed else "所选账号已有此分类。")
+            return True
+        except ImportProblem as exc:
+            self.status.setText(str(exc))
+            return False
+
+    def category_menu(self, position):
+        if self._locked_view or self._jobs:
+            return
+        item = self.navigation.itemAt(position)
+        if item is None:
+            return
+        category = item.data(Qt.ItemDataRole.UserRole)
+        if not category:
+            return
+        from .appearance import RoundedMenu
+        from .management_ui import confirmed
+        edit, epoch = OrganizationEdit(self.store), self.epoch
+        menu = RoundedMenu(self)
+        rename = menu.addAction("重命名分类")
+        remove = menu.addAction("删除分类（保留账号）")
+        chosen = menu.exec(self.navigation.viewport().mapToGlobal(position))
+        menu.deleteLater()
+        if epoch != self.epoch or self._locked_view:
+            return
+        if chosen is rename:
+            self.management_dialog("RenameCategoryDialog", category)
+        elif chosen is remove and confirmed(self, "删除分类", "删除分类并移除当前账号上的对应标签？账号和历史均保留。"):
+            try:
+                callback = lambda: edit.commit("remove", name=category)
+                run_job(self, callback) if isinstance(self.store, VaultStore) else callback()
+                self.refresh_accounts()
+            except ImportProblem as exc:
+                self.status.setText(str(exc))
 
     def new_category(self):
         self.management_dialog("NewCategoryDialog")
@@ -463,6 +582,7 @@ class MainWindow(QMainWindow):
         self.categories_button.setEnabled(enabled)
         self.export_button.setEnabled(enabled)
         self.batch_button.setEnabled(enabled and bool(self.accounts.selectionModel().selectedRows()))
+        self.accounts.setDragEnabled(enabled)
         self.manual.setEnabled(enabled)
         self.file.setEnabled(enabled)
         self.search.setEnabled(unlocked)
@@ -474,6 +594,12 @@ class MainWindow(QMainWindow):
         self.delete_button.setEnabled(bool(entry))
         self.history_button.setEnabled(bool(entry))
         self.trash_button.setEnabled(enabled)
+        self.health_button.setEnabled(enabled)
+        self.favorites_only.setEnabled(enabled)
+        self.sort_order.setEnabled(enabled)
+        self.favorite_button.setEnabled(bool(entry))
+        self.pin_button.setEnabled(bool(entry))
+        self.website_button.setEnabled(bool(entry and entry.record.url))
         persistent_unlocked = isinstance(self.store, VaultStore) and unlocked
         self.vault_manager_button.setEnabled(not busy)
         self.open_vault_button.setEnabled(not busy)
@@ -574,6 +700,12 @@ class MainWindow(QMainWindow):
     def lock_vault(self):
         if isinstance(self.store, VaultStore) and not self._locked_view:
             self._locked_view = True
+            from PySide6.QtGui import QDrag
+            from PySide6.QtWidgets import QMenu
+            if self.accounts.drag_assignment is not None:
+                QDrag.cancel()
+            for menu in self.findChildren(QMenu):
+                menu.close()
             self.store.request_lock()
             self.epoch += 1
             self.clipboard_guard.clear_owned()
@@ -774,9 +906,12 @@ class MainWindow(QMainWindow):
         rows = [e for e in rows if category is None or
                 (category == "" and not self.store.entries[e.entry_id].record.tags) or
                 category in self.store.entries[e.entry_id].record.tags]
+        rows = order_summaries(rows, self.store.entries, self.sort_order.currentData(), self.favorites_only.isChecked())
         self.visible_ids = [entry.entry_id for entry in rows]
         self.accounts.blockSignals(True)
-        fill(self.accounts, [(f"{e.name or e.url or '未命名账号'}\n{e.username or '未填写用户名'}",) for e in rows])
+        fill(self.accounts, [(f"{'↑ ' if self.store.entries[e.entry_id].pinned else ''}{'★ ' if self.store.entries[e.entry_id].favorite else ''}{e.name or e.url or '未命名账号'}\n{e.username or '未填写用户名'}",) for e in rows])
+        for i, entry in enumerate(rows):
+            self.accounts.item(i, 0).setData(Qt.ItemDataRole.UserRole, (entry.name or entry.url or "未")[:1])
         self.accounts.clearSelection()
         self.accounts.setCurrentCell(-1, -1)
         for index, entry_id in enumerate(self.visible_ids):
